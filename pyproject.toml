@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "msscp-journey-watermark"
+version = "25.0.0"
+description = "Maximal safe-set coset projection and fair real-life cross-media journey benchmarking"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.13",
+  "Pillow>=10.0",
+  "scikit-image>=0.24",
+  "opencv-python-headless>=4.8",
+  "pandas>=2.2",
+  "PyWavelets>=1.6",
+  "numba>=0.60"
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["watermark_pipeline*"]
+
+[project.scripts]
+watermark-benchmark = "watermark_pipeline.baselines.benchmark:main"
+watermark-multimedia = "watermark_pipeline.multimedia_runner:main"
