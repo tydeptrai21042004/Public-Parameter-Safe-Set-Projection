@@ -19,10 +19,19 @@ def _collect(root: Path) -> tuple[list[pd.DataFrame], list[dict]]:
     frames: list[pd.DataFrame] = []
     manifests: list[dict] = []
     for result_file in sorted(root.glob("*/unified_per_case_results.csv")):
-        frames.append(pd.read_csv(result_file))
+        frame = pd.read_csv(result_file)
         manifest_file = result_file.with_name("unified_manifest.json")
         if manifest_file.is_file():
-            manifests.append(json.loads(manifest_file.read_text(encoding="utf-8")))
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+            manifests.append(manifest)
+            frame["host_id"] = manifest.get("host", str(result_file.parent))
+            frame["watermark_id"] = manifest.get("watermark", str(result_file.parent))
+            frame["attack_source"] = manifest.get("normal_attack_source_sha256", "unknown")
+        else:
+            frame["host_id"] = str(result_file.parent)
+            frame["watermark_id"] = str(result_file.parent)
+            frame["attack_source"] = "unknown"
+        frames.append(frame)
     return frames, manifests
 
 
@@ -45,7 +54,7 @@ def merge_isolated_results(
 
     combined = pd.concat(frames, ignore_index=True)
     combined = combined.drop_duplicates(
-        subset=["method_id", "track", "case_id"], keep="last"
+        subset=["host_id", "watermark_id", "attack_source", "method_id", "track", "case_id"], keep="last"
     ).sort_values(["method_id", "track", "case_id"])
     combined = enrich_result_frame(combined)
     summary = summarize_results(combined)

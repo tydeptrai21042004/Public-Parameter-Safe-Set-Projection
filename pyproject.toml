@@ -15,7 +15,11 @@ dependencies = [
   "opencv-python-headless>=4.8",
   "pandas>=2.2",
   "PyWavelets>=1.6",
-  "numba>=0.60"
+  "numba>=0.60",
+  "playwright>=1.48",
+  "PyMuPDF>=1.24",
+  "scikit-learn>=1.4",
+  "matplotlib>=3.8"
 ]
 
 [tool.setuptools.packages.find]

@@ -47,24 +47,13 @@ def jpeg(image: Array, quality: int = 70, **kwargs) -> Array:
 
 
 def jpeg2000(image: Array, quality_layer: float = 7.0, quality: int | None = None, **kwargs) -> Array:
-    """JPEG2000 compression attack.
-
-    Pillow support for JPEG2000 varies by environment. When JP2 cannot be
-    encoded/decoded, this falls back to JPEG at a comparable quality, keeping the
-    benchmark deterministic and testable.
-    """
-    try:
-        buf = io.BytesIO()
-        Image.fromarray(_u8(image), mode="RGB").save(
-            buf,
-            format="JPEG2000",
-            quality_layers=[float(quality_layer)],
-        )
-        buf.seek(0)
-        return np.asarray(Image.open(buf).convert("RGB"), dtype=np.uint8)
-    except Exception:
-        q = int(quality) if quality is not None else int(np.clip(100 - 8 * float(quality_layer), 10, 95))
-        return jpeg(image, quality=q)
+    """Actual JPEG2000 round trip; unsupported codecs are explicit failures."""
+    buf = io.BytesIO()
+    Image.fromarray(_u8(image), mode="RGB").save(
+        buf, format="JPEG2000", quality_mode="rates", quality_layers=[float(quality_layer)]
+    )
+    buf.seek(0)
+    return np.asarray(Image.open(buf).convert("RGB"), dtype=np.uint8)
 
 
 def gaussian_noise(image: Array, sigma: float = 5.0, seed: int = 123, **kwargs) -> Array:
