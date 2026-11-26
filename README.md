@@ -60,3 +60,7 @@ python -m unittest discover -s tests -p test_revision.py -v
 ```
 
 The test suite uses the bundled pepper image and installed codecs/Chromium/PyMuPDF. The shell wrapper `scripts/run_revision_all.sh` runs the main revision tracks with automatic data download; publication-scale CPU runtime and memory have not yet been benchmarked.
+
+### Additional traditional comparators
+
+DC-DM and DC-STDM (Chen & Wornell, 2001), CAMD-QIM (Mao et al., 2024), and Hahn-DM (Elbatawy et al., 2026) are available in the revision runner. `--methods new` selects exactly these four. `--methods all` includes all retained baselines and the new methods. CAMD-QIM requires an embedding-derived map and is not in the blind ranking. Use a fresh output directory after applying this patch. See [BASELINE_ADDITIONS.md](BASELINE_ADDITIONS.md) for citations, parameters, reproduction limitations and test instructions.

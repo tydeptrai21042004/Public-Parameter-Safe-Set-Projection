@@ -10,7 +10,8 @@ fi
 python scripts/run_revision.py --track prepare --download
 python scripts/run_revision.py --track all --methods all --resume
 python scripts/run_revision.py --track diagnostics --methods primary --resume
-python scripts/run_revision.py --track detection --methods primary --resume
+python scripts/run_revision.py --track detection --methods all --resume
+python scripts/run_revision.py --track baseline-validation --methods new
 python scripts/run_revision.py --track ablation --max-hosts 12 --resume
 python scripts/run_revision.py --track hyperparameters --resume
 python scripts/report_revision.py revision_results

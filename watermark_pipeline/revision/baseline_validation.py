@@ -7,16 +7,19 @@ from watermark_pipeline.baselines.methods import build_baselines,BASELINE_METHOD
 from watermark_pipeline.shared.metrics import ber,psnr,ssim
 from .data import host_image,payloads
 from .attacks import apply_normal,normal60
+from .runner import NEW_BASELINES,methods,access
 
 def validate(root,manifest,out,ids=None,max_hosts=2):
     rows=[]; ids=ids or BASELINE_METHOD_IDS
     hosts=[h for h in manifest['hosts'] if h['split']=='development'][:max_hosts]
     for mid in ids:
-        for mode in ['adapt','original-rerun']:
+        for mode in (['common4096'] if mid in NEW_BASELINES+['dm_qim','stdm_qim'] else ['adapt','original-rerun']):
             for h in hosts:
                 row={'method':mid,'mode':mode,'host':h['id'],'status':'failed','disclosure':'paper-guided implementation sanity check; not exact paper replication'}
                 try:
-                    method=build_baselines([mid],baseline_modes={mid:mode})[mid]; host=host_image(h['path']); wm=payloads(root,'bundled_reference',42)[0][1]
+                    method=methods([mid],None)[mid] if mode=='common4096' else build_baselines([mid],baseline_modes={mid:mode})[mid]
+                    if mode=='common4096': row.update(disclosure='Paper-guided common-payload implementation; not exact paper replication',access=access(mid))
+                    host=host_image(h['path']); wm=payloads(root,'bundled_reference',42)[0][1]
                     side=64
                     if mode=='original-rerun' and mid=='zhu2021_iwt_svd_adapted': side=32; host=np.repeat(np.array(Image.fromarray(host).convert('L'))[...,None],3,axis=2)
                     if mode=='original-rerun' and mid=='dwt_hd_svd_2025': side=256

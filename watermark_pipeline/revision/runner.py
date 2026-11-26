@@ -9,11 +9,15 @@ from .attacks import normal60,apply_normal,normalize,Condition
 from .workflows import operational24,Engine,Workflow
 from .proposal import Profile,Proposal,legacy_profile
 from .qim import QIM
+from .recent_baselines import CAMDQIM,HahnDM
 from .data import host_image,payloads,sha
 from .detection import evaluate
 
-BLIND=['hess_nha2023','zhu2021_iwt_svd_adapted','qwt_qsvd_zhang2022_blind','dm_qim','stdm_qim','proposal_msscp']
-SIDE=['guo2017_dwt_qr_fa','kumar2021','gaata2022_dwt_hess_fwa','dwt_hd_svd_2025','roy2018_dwt_svd','dwt_wht_svd_2024','qwt_qsvd_zhang2022_semiblind']
+BLIND=['hess_nha2023','zhu2021_iwt_svd_adapted','qwt_qsvd_zhang2022_blind','dm_qim','stdm_qim','dc_dm','dc_stdm','hahn_dm2026','proposal_msscp']
+SIDE=['camd_qim2024','guo2017_dwt_qr_fa','kumar2021','gaata2022_dwt_hess_fwa','dwt_hd_svd_2025','roy2018_dwt_svd','dwt_wht_svd_2024','qwt_qsvd_zhang2022_semiblind']
+
+NEW_BASELINES=['dc_dm','dc_stdm','camd_qim2024','hahn_dm2026']
+NULL_COMPATIBLE={'proposal_msscp','dm_qim','stdm_qim','dc_dm','dc_stdm','hahn_dm2026'}
 
 def stable(x): return hashlib.sha256(json.dumps(x,sort_keys=True,default=str).encode()).hexdigest()
 
@@ -35,6 +39,10 @@ def methods(ids,profile):
         if m=='proposal_msscp': out[m]=Proposal(profile)
         elif m=='dm_qim': out[m]=QIM(False)
         elif m=='stdm_qim': out[m]=QIM(True)
+        elif m=='dc_dm': out[m]=QIM(False,delta=24.,alpha=.75)
+        elif m=='dc_stdm': out[m]=QIM(True,delta=24.,alpha=.75)
+        elif m=='camd_qim2024': out[m]=CAMDQIM()
+        elif m=='hahn_dm2026': out[m]=HahnDM()
         else:
             from watermark_pipeline.baselines.methods import build_baselines
             out[m]=build_baselines([m])[m]
@@ -42,7 +50,9 @@ def methods(ids,profile):
 
 def access(m):
     if m=='guo2017_dwt_qr_fa': return 'semi_blind_host_derived_permutation'
-    if m in {'dm_qim','stdm_qim','proposal_msscp'} or m.startswith('A'): return 'blind_public_parameters'
+    if m=='camd_qim2024': return 'semi_blind_embedding_metadata'
+    if m=='hahn_dm2026': return 'blind_algorithm_key'
+    if m in {'dm_qim','stdm_qim','dc_dm','dc_stdm','proposal_msscp'} or m.startswith('A'): return 'blind_public_parameters'
     from watermark_pipeline.evaluation_policy import access_profile
     return access_profile(m)['access_class']
 
@@ -171,7 +181,9 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None):
     if scope.exists():
         expected=stable([code_hash(),stable({'indices':profile.indices.tolist(),'delta':profile.delta,'down':profile.down.tolist(),'up':profile.up.tolist()}),seed,stable(manifest),environment()])
         if json.loads(scope.read_text())['config_id']!=expected: raise RuntimeError('Detection scope differs from main benchmark; use matching run')
-    public=[x for x in ids if x in {'proposal_msscp','dm_qim','stdm_qim'}]
+    public=[x for x in ids if x in NULL_COMPATIBLE]
+    excluded=[x for x in ids if x not in NULL_COMPATIBLE]
+    (store.out/'detection_scope.json').write_text(json.dumps({'included':public,'excluded':excluded,'camd_qim2024':'Embedding-derived label map required; null protocol not implemented'},indent=2))
     cond=conditions('all')[:case_limit]; code=code_hash(); profile_id=stable([profile.indices.tolist(),profile.delta,profile.down.tolist(),profile.up.tolist()]); m=methods(public,profile); env_id=stable(environment())
     refs=dict(payloads(root,'bundled_reference',seed)); refs.update(random1=balanced(seed),random2=balanced(seed+1))
     with Engine() as engine:

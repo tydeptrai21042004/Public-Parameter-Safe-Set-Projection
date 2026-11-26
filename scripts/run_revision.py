@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from watermark_pipeline.revision.data import prepare,host_image,sha
 from watermark_pipeline.revision.proposal import calibrate,Profile,legacy_profile,Proposal
 from watermark_pipeline.revision.workflows import Engine
-from watermark_pipeline.revision.runner import run,run_detection,ablations,BLIND,SIDE,stable
+from watermark_pipeline.revision.runner import run,run_detection,ablations,BLIND,SIDE,NEW_BASELINES,stable
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--track',choices=['prepare','calibrate','all','normal','operational','diagnostics','detection','ablation','hyperparameters','baseline-validation'],default='all'); p.add_argument('--data-dir',default='revision_data'); p.add_argument('--output',default='revision_results'); p.add_argument('--download',action='store_true'); p.add_argument('--negative-hosts',type=int,default=1000); p.add_argument('--methods',nargs='+',default=['primary']); p.add_argument('--seed',type=int,default=42); p.add_argument('--max-hosts',type=int); p.add_argument('--case-limit',type=int); p.add_argument('--dev-limit',type=int); p.add_argument('--quantile',type=float,default=.8); p.add_argument('--weight',type=float,default=.1); p.add_argument('--resume',action='store_true',help='SQLite always resumes completed matching cases'); p.add_argument('--legacy-pilot',action='store_true',help='Explicit uncalibrated smoke-only profile; not publication proposal'); args=p.parse_args()
@@ -18,7 +18,9 @@ def main():
     if args.track=='baseline-validation':
         from watermark_pipeline.revision.baseline_validation import validate
         from watermark_pipeline.baselines.methods import BASELINE_METHOD_IDS
-        chosen=None if args.methods in (['primary'],['all']) else [m for m in args.methods if m in BASELINE_METHOD_IDS]
+        chosen=list(BASELINE_METHOD_IDS)+NEW_BASELINES+['dm_qim','stdm_qim'] if args.methods in (['primary'],['all']) else NEW_BASELINES if args.methods==['new'] else args.methods
+        unknown=set(chosen)-set(BASELINE_METHOD_IDS)-set(NEW_BASELINES)-{'dm_qim','stdm_qim'}
+        if unknown: raise SystemExit('Unknown baseline(s): '+', '.join(sorted(unknown)))
         validate(root,manifest,out,chosen,args.max_hosts or 2); return
     if args.download and manifest['mode']!='expanded': raise SystemExit('Existing local pilot manifest; run --track prepare --download first or choose a new data-dir')
     if args.seed!=manifest['seed']: raise SystemExit('Seed must match dataset manifest')
@@ -40,7 +42,7 @@ def main():
     if args.track=='calibrate': return
     ids=[]
     for x in args.methods:
-        ids.extend(BLIND if x=='primary' else BLIND+SIDE if x=='all' else ['proposal_msscp'] if x=='proposal' else [x])
+        ids.extend(BLIND if x=='primary' else BLIND+SIDE if x=='all' else ['proposal_msscp'] if x=='proposal' else NEW_BASELINES if x=='new' else [x])
     ids=list(dict.fromkeys(ids));
     if args.track=='detection': run_detection(root,manifest,profile,out,ids,args.seed,args.case_limit); return
     if args.track=='ablation': run(root,manifest,profile,out/'ablation',ids,'ablation',args.seed,args.max_hosts,args.case_limit,ablations(profile)); return
