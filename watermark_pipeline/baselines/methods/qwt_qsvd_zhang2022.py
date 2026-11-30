@@ -6,7 +6,7 @@ import numpy as np
 from watermark_pipeline.baselines.common.color import rgb_to_ycbcr, ycbcr_to_rgb
 from watermark_pipeline.baselines.common.chaos import arnold_scramble, arnold_unscramble, logistic_permutation
 from watermark_pipeline.baselines.common.dwt import dwt2, idwt2
-from watermark_pipeline.baselines.common.qsvd import QuaternionBlock, qsvd_complex, complex_adjoint_to_quaternion
+from watermark_pipeline.baselines.common.qsvd import QuaternionBlock, qsvd_complex, complex_adjoint_to_quaternion, batch_largest_singular
 
 
 @dataclass
@@ -307,14 +307,26 @@ class QWTQSVDZhang2022:
         extracted_scrambled = np.zeros(n_bits, dtype=np.uint8)
         blocks_per_row = q1.r.shape[1] // key.block_size
 
-        for payload_idx, block_idx in enumerate(key.permutation):
-            r = int(block_idx // blocks_per_row) * key.block_size
-            c = int(block_idx % blocks_per_row) * key.block_size
-            block = self._qblock(q1, r, c)
-            # Semi-blind mode uses the stored selector. Blind mode passes None,
-            # causing _extract_block to infer the selector from the attacked block.
-            sel = None if key.selector is None else int(key.selector[payload_idx])
-            extracted_scrambled[payload_idx] = self._extract_block(block, sel)
+        bs=key.block_size
+        def blocks(x):
+            return np.asarray(x,dtype=np.float64).reshape(x.shape[0]//bs,bs,x.shape[1]//bs,bs).transpose(0,2,1,3).reshape(-1,bs,bs)[key.permutation]
+        r,i,j,k=(blocks(x) for x in q1.as_tuple())
+        values=batch_largest_singular(r,i,j,k)
+        if key.selector is None:
+            gx=np.mean(np.abs(np.diff(r,axis=2)),axis=(1,2)); gy=np.mean(np.abs(np.diff(r,axis=1)),axis=(1,2))
+            complexity=gx+gy+.25*sum(np.mean(np.abs(x),axis=(1,2)) for x in (i,j,k))
+            selectors=np.where(complexity>12,0,np.where(gx>=gy,1,2))
+            ambiguous=(np.abs(complexity-12)<1e-10)|(np.abs(gx-gy)<1e-10)
+        else:
+            selectors=key.selector; ambiguous=np.zeros(n_bits,dtype=bool)
+        step=self._qim_step(); q=np.floor(values/step).astype(int)%6
+        target=2*np.asarray(selectors,dtype=int); d0=(q-target)%6; d1=(q-target-1)%6
+        extracted_scrambled=(np.minimum(d1,6-d1)<np.minimum(d0,6-d0)).astype(np.uint8)
+        # Retain the original scalar decision on numerical boundaries.
+        near=np.abs(values/step-np.rint(values/step))<1e-9
+        for idx in np.flatnonzero(ambiguous|near):
+            block=QuaternionBlock(r[idx],i[idx],j[idx],k[idx]); sel=None if key.selector is None else int(key.selector[idx])
+            extracted_scrambled[idx]=self._extract_block(block,sel)
 
         scrambled_2d = extracted_scrambled.reshape(key.watermark_shape)
         descrambled = arnold_unscramble(scrambled_2d, iterations=key.arnold_iterations)

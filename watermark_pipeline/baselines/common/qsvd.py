@@ -60,3 +60,10 @@ def qsvd_complex(q: QuaternionBlock):
     """
     c = quaternion_to_complex_adjoint(q)
     return np.linalg.svd(c, full_matrices=True)
+
+
+def batch_largest_singular(r,i,j,k):
+    """Stack of complex adjoints; only singular values needed by receiver."""
+    a=r+1j*i; b=j+1j*k
+    c=np.concatenate([np.concatenate([a,b],axis=-1),np.concatenate([-b.conj(),a.conj()],axis=-1)],axis=-2)
+    return np.linalg.svd(c,compute_uv=False)[...,0]

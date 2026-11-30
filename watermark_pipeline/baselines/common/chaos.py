@@ -1,5 +1,6 @@
 from __future__ import annotations
 import numpy as np
+from functools import lru_cache
 
 
 def logistic_sequence(n: int, x0: float = 0.517, mu: float = 3.999999, burn_in: int = 128) -> np.ndarray:
@@ -35,32 +36,17 @@ def chaotic_decrypt_uint8(encrypted: np.ndarray, idx: np.ndarray, mask: np.ndarr
     return restored.reshape(encrypted.shape).astype(np.float64)
 
 
-def arnold_scramble(bits2d: np.ndarray, iterations: int = 17) -> np.ndarray:
-    bits2d = np.asarray(bits2d, dtype=np.uint8)
-    if bits2d.ndim != 2 or bits2d.shape[0] != bits2d.shape[1]:
-        raise ValueError("Arnold scrambling requires a square 2-D array")
-    n = bits2d.shape[0]
-    out = bits2d.copy()
-    for _ in range(int(iterations)):
-        temp = np.zeros_like(out)
-        for x in range(n):
-            for y in range(n):
-                temp[(x + y) % n, (x + 2 * y) % n] = out[x, y]
-        out = temp
-    return out
+@lru_cache(maxsize=128)
+def _arnold_map(n,iterations,inverse):
+    x,y=np.indices((n,n)); x=x.ravel(); y=y.ravel()
+    for _ in range(max(0,iterations)):
+        x,y=((2*x-y)%n,(-x+y)%n) if inverse else ((x+y)%n,(x+2*y)%n)
+    return x*n+y
 
+def _arnold(bits2d,iterations,inverse):
+    src=np.asarray(bits2d,dtype=np.uint8)
+    if src.ndim!=2 or src.shape[0]!=src.shape[1]: raise ValueError('Arnold scrambling requires a square 2-D array')
+    out=np.empty_like(src); out.flat[_arnold_map(src.shape[0],int(iterations),inverse)]=src.ravel(); return out
 
-def arnold_unscramble(bits2d: np.ndarray, iterations: int = 17) -> np.ndarray:
-    bits2d = np.asarray(bits2d, dtype=np.uint8)
-    if bits2d.ndim != 2 or bits2d.shape[0] != bits2d.shape[1]:
-        raise ValueError("Arnold unscrambling requires a square 2-D array")
-    n = bits2d.shape[0]
-    out = bits2d.copy()
-    for _ in range(int(iterations)):
-        temp = np.zeros_like(out)
-        for x in range(n):
-            for y in range(n):
-                # Inverse of [[1,1],[1,2]] modulo n is [[2,-1],[-1,1]].
-                temp[(2 * x - y) % n, (-x + y) % n] = out[x, y]
-        out = temp
-    return out
+def arnold_scramble(bits2d,iterations=17): return _arnold(bits2d,iterations,False)
+def arnold_unscramble(bits2d,iterations=17): return _arnold(bits2d,iterations,True)

@@ -1,6 +1,9 @@
 """Resumable independent suites. SQLite stores one terminal row per full identity."""
 from pathlib import Path
-import hashlib,json,sqlite3,time,pickle,os
+import hashlib,json,sqlite3,time,pickle,os,math
+from functools import lru_cache
+from contextlib import closing
+from .fast_runtime import parallel_results, progress, deadline_reached, atomic_json, stratified_hosts
 import numpy as np
 import pandas as pd
 from scipy.stats import kendalltau
@@ -21,9 +24,11 @@ NULL_COMPATIBLE={'proposal_msscp','dm_qim','stdm_qim','dc_dm','dc_stdm','hahn_dm
 
 def stable(x): return hashlib.sha256(json.dumps(x,sort_keys=True,default=str).encode()).hexdigest()
 
+@lru_cache(maxsize=1)
 def code_hash():
     root=Path(__file__).resolve().parents[1]; return stable([(str(p.relative_to(root)),sha(p)) for p in sorted(root.rglob('*.py'))])
 
+@lru_cache(maxsize=1)
 def environment():
     import importlib.metadata as md,platform
     from PIL import features
@@ -58,11 +63,22 @@ def access(m):
 
 class Store:
     def __init__(self,out):
-        self.out=Path(out); self.out.mkdir(parents=True,exist_ok=True); self.db=sqlite3.connect(self.out/'cases.sqlite'); self.db.execute('create table if not exists cases (id text primary key, row text not null)'); self.db.commit(); (self.out/'embeddings').mkdir(exist_ok=True)
+        self.out=Path(out); self.out.mkdir(parents=True,exist_ok=True); self.db=sqlite3.connect(self.out/'cases.sqlite'); self.db.execute('PRAGMA journal_mode=WAL'); self.db.execute('PRAGMA synchronous=NORMAL'); self.db.execute('create table if not exists cases (id text primary key, row text not null)'); self.db.execute('create table if not exists planned (id text primary key, config_id text, method text, access text, track text)'); self.db.commit(); (self.out/'embeddings').mkdir(exist_ok=True)
     def has(self,key):
         r=self.db.execute('select row from cases where id=?',(key,)).fetchone(); return r is not None and json.loads(r[0])['status']=='complete'
     def put(self,row):
         self.db.execute('insert or replace into cases values (?,?)',(row['id'],json.dumps(row,allow_nan=True))); self.db.commit()
+    def put_many(self,rows):
+        with self.db:
+            self.db.executemany('insert or replace into cases values (?,?)',((r['id'],json.dumps(r,allow_nan=True)) for r in rows))
+    def plan(self,rows):
+        with self.db:
+            self.db.executemany('insert or ignore into planned values (?,?,?,?,?)',rows)
+    def snapshot(self):
+        p=self.out/'checkpoints'; p.mkdir(exist_ok=True); tmp=p/'cases.tmp.sqlite'
+        tmp.unlink(missing_ok=True)
+        with closing(sqlite3.connect(tmp)) as dest: self.db.backup(dest)
+        tmp.replace(p/'cases.sqlite')
     def frame(self): return pd.DataFrame([json.loads(r[0]) for r in self.db.execute('select row from cases')])
     def embedding(self,key,make):
         # Local trusted cache only; do not import caches from external sources.
@@ -87,59 +103,115 @@ def conditions(track):
             out.extend([('diagnostics',Workflow(f'D{i+1}a','order',(a,b))),('diagnostics',Workflow(f'D{i+1}b','order',(b,a))),('diagnostics',Workflow(f'D{i+1}s1','isolated',(a,))),('diagnostics',Workflow(f'D{i+1}s2','isolated',(b,)))])
     return out
 
-def run(root,manifest,profile,out,ids,track='all',seed=42,max_hosts=None,case_limit=None,variants=None):
+def embedding_cache(out,key,make):
+    p=Path(out)/'embeddings'/(key+'.pkl')
+    if p.exists():
+        with p.open('rb') as f: return pickle.load(f)
+    result=make(); tmp=p.with_suffix(f'.{os.getpid()}.tmp')
+    with tmp.open('wb') as f: pickle.dump(result,f)
+    os.replace(tmp,p); return result
+
+_WORKER={}
+def _init_worker(profile,ids,variants):
+    from multiprocessing.util import Finalize
+    try:
+        import cv2
+        cv2.setNumThreads(1)
+    except ImportError: pass
+    _WORKER.update(profile=profile,methods=variants or methods(ids,profile),engine=Engine())
+    Finalize(_WORKER['engine'],_WORKER['engine'].__exit__,args=(None,None,None),exitpriority=10)
+
+def _evaluate_task(task):
+    h,wid,wm,mid,method_profile,ek,pending,out,config_id,seed=task
+    profile=_WORKER['profile']; method=_WORKER['methods'][mid]; engine=_WORKER['engine']; host=host_image(h['path'])
+    def embed():
+        start=time.perf_counter(); target=syn=None; clipped=None
+        if isinstance(method,Proposal): marked,target,syn,clipped=method.embed_details(host,wm); key=None
+        else: marked,key=method.embed(host,wm)
+        return marked,key,target,syn,clipped,(time.perf_counter()-start)*1000
+    try: marked,key,target,syn,clipped,embms=embedding_cache(out,ek,embed); err=None
+    except Exception as e: err=f'{type(e).__name__}: {e}'
+    if err is None:
+        clean_psnr=psnr(host,marked); key_bytes=len(pickle.dumps(key)) if key is not None else 0
+    truth=to_bits(wm); truth_hex=np.packbits(truth).tobytes().hex()
+    rows=[]
+    for t,c,cid in pending:
+        row={'id':cid,'config_id':config_id,'method':mid,'access':access(mid),'dataset':h['dataset'],'host':h['id'],'payload':wid,'track':t,'case':c.id,'family':c.family,'condition':repr(c),'seed':seed,'profile_id':method_profile,'outcome':getattr(c,'outcome','recover'),'calibration_seen':c.id in profile.metadata.get('calibration_workflows',[]),'status':'failed'}
+        try:
+            if err: raise RuntimeError(err)
+            def extract(img): return method.extract(img,key,host_rgb=host if access(mid).startswith('non_blind') else None)
+            def measured(y):
+                start=time.perf_counter()
+                if isinstance(method,Proposal):
+                    z=method.observe(y); pred=method.decode_coordinates(z); extms=(time.perf_counter()-start)*1000
+                    return pred,method.diagnostic_coordinates(z,target,syn),extms
+                pred=extract(y); return pred,{},(time.perf_counter()-start)*1000
+            last_stage=[]
+            def stage(img):
+                y=normalize(img); pred,diag,extms=measured(y); last_stage[:]=[pred,diag,extms]
+                return {'ber':ber(wm,pred),'psnr_to_host':psnr(host,y),**diag}
+            y,trace=apply(engine,marked,t,c,int(stable([h['id'],wid,c.id,seed])[:8],16),stage if t in {'operational','diagnostics'} else None)
+            yn=normalize(y)
+            # Engine's final stage callback receives the exact returned pixels.
+            pred,diag,extms=last_stage if last_stage else measured(yn)
+            b=ber(wm,pred); distortion=mse(host,yn); case_psnr=float("inf") if distortion==0 else float(10*math.log10(255.0**2/distortion)); row.update(status='complete',ber=b,nc=nc(wm,pred),ncc=ncc(wm,pred),bit_accuracy=1-b,exact_recovery=int(b==0),recovery=int(b<=.1),psnr=case_psnr,ssim=ssim(host,yn),mse=distortion,clean_psnr=clean_psnr,detector_key_pickle_bytes=key_bytes,embed_ms=embms,extract_ms=extms,trace=trace,prediction=np.packbits(to_bits(pred)).tobytes().hex(),truth=truth_hex,native_height=y.shape[0],native_width=y.shape[1])
+            if target is not None:
+                row.update(diag,synthesis_clipped=clipped)
+                if b>row['ber_bound']+1e-12: raise AssertionError('Theoretical bound violated')
+        except Exception as e: row.update(status='failed',error=f'{type(e).__name__}: {e}')
+        rows.append(row)
+    return rows
+
+def run(root,manifest,profile,out,ids,track='all',seed=42,max_hosts=None,case_limit=None,variants=None,workers=1,condition_ids=None):
     store=Store(out); code=code_hash(); env_id=stable(environment()); profile_id=stable({'indices':profile.indices.tolist(),'delta':profile.delta,'down':profile.down.tolist(),'up':profile.up.tolist()}); config_id=stable([code,profile_id,seed,stable(manifest),environment()]); scope=store.out/'run_identity.json'; run_identity={'config_id':config_id,'code_sha256':code,'public_profile_sha256':profile_id,'seed':seed,'manifest_sha256':stable(manifest),'dataset_mode':manifest['mode'],'environment':environment()}
     if scope.exists() and json.loads(scope.read_text())!=run_identity: raise RuntimeError('Run identity changed; use a new output directory to prevent mixing results')
-    scope.write_text(json.dumps(run_identity,indent=2)); allmethods=variants or methods(ids,profile); cond=conditions(track)
+    atomic_json(scope,run_identity); allmethods=variants or methods(ids,profile); cond=conditions(track)
+    if condition_ids is not None: cond=[(t,c) for t,c in cond if c.id in condition_ids]
     if case_limit is not None: cond=cond[:case_limit]
-    hosts=[h for h in manifest['hosts'] if h['split']=='test'][:max_hosts]
-    with Engine() as engine:
-        for h in hosts:
-            host=host_image(h['path']);
-            if sha(h['path'])!=h['sha256']: raise RuntimeError('Host changed: '+h['id'])
-            for wid,wm in payloads(root,h['id'],seed):
-                for mid,method in allmethods.items():
-                    method_profile=stable([method.profile.indices.tolist(),method.profile.delta,method.profile.down.tolist(),method.profile.up.tolist()]) if isinstance(method,Proposal) else stable([mid,getattr(method,'delta',None)])
-                    identity=[code,env_id,method_profile,h['id'],h['sha256'],wid,stable(wm.tolist()),mid,seed]; ek=stable(identity)
-                    pending=[(t,c,stable([ek,t,c.id,repr(c)])) for t,c in cond if not store.has(stable([ek,t,c.id,repr(c)]))]
-                    if not pending: continue
-                    def embed():
-                        start=time.perf_counter(); target=syn=None; clipped=None
-                        if isinstance(method,Proposal): marked,target,syn,clipped=method.embed_details(host,wm); key=None
-                        else: marked,key=method.embed(host,wm)
-                        return marked,key,target,syn,clipped,(time.perf_counter()-start)*1000
-                    try: marked,key,target,syn,clipped,embms=store.embedding(ek,embed); err=None
-                    except Exception as e: err=f'{type(e).__name__}: {e}'
-                    for t,c,cid in pending:
-                        row={'id':cid,'config_id':config_id,'method':mid,'access':access(mid),'dataset':h['dataset'],'host':h['id'],'payload':wid,'track':t,'case':c.id,'family':c.family,'condition':repr(c),'seed':seed,'profile_id':method_profile,'outcome':getattr(c,'outcome','recover'),'calibration_seen':c.id in profile.metadata.get('calibration_workflows',[]),'status':'failed'}
-                        try:
-                            if err: raise RuntimeError(err)
-                            def extract(img): return method.extract(normalize(img),key,host_rgb=host if access(mid).startswith('non_blind') else None)
-                            def stage(img):
-                                y=normalize(img); d={'ber':ber(wm,extract(y)),'psnr_to_host':psnr(host,y)}
-                                if target is not None: d.update(method.diagnostic(y,target,syn,to_bits(wm)))
-                                return d
-                            y,trace=apply(engine,marked,t,c,int(stable([h['id'],wid,c.id,seed])[:8],16),stage if t in {'operational','diagnostics'} else None)
-                            yn=normalize(y); start=time.perf_counter(); pred=extract(yn); extms=(time.perf_counter()-start)*1000
-                            b=ber(wm,pred); row.update(status='complete',ber=b,nc=nc(wm,pred),ncc=ncc(wm,pred),bit_accuracy=1-b,exact_recovery=int(b==0),recovery=int(b<=.1),psnr=psnr(host,yn),ssim=ssim(host,yn),mse=mse(host,yn),clean_psnr=psnr(host,marked),detector_key_pickle_bytes=len(pickle.dumps(key)) if key is not None else 0,embed_ms=embms,extract_ms=extms,trace=trace,prediction=np.packbits(to_bits(pred)).tobytes().hex(),truth=np.packbits(to_bits(wm)).tobytes().hex(),native_height=y.shape[0],native_width=y.shape[1])
-                            if target is not None:
-                                row.update(method.diagnostic(yn,target,syn,to_bits(wm)),synthesis_clipped=clipped)
-                                if b>row['ber_bound']+1e-12: raise AssertionError('Theoretical bound violated')
-                        except Exception as e: row.update(status='failed',error=f'{type(e).__name__}: {e}')
-                        store.put(row)
-                    print(h['id'],wid,mid,'completed cases',len(pending),flush=True)
-    report(store,config_id)
+    hosts=stratified_hosts([h for h in manifest['hosts'] if h['split']=='test'],max_hosts) if condition_ids is not None or os.getenv('MSSCP_FAST') else [h for h in manifest['hosts'] if h['split']=='test'][:max_hosts]
+    tasks=[]; planned=[]; done=0
+    profiles={mid:stable([m.profile.indices.tolist(),m.profile.delta,m.profile.down.tolist(),m.profile.up.tolist()]) if isinstance(m,Proposal) else stable([mid,getattr(m,'delta',None)]) for mid,m in allmethods.items()}
+    for h in hosts:
+        if sha(h['path'])!=h['sha256']: raise RuntimeError('Host changed: '+h['id'])
+        for wid,wm in payloads(root,h['id'],seed):
+            wm_hash=stable(wm.tolist())
+            for mid,mp in profiles.items():
+                ek=stable([code,env_id,mp,h['id'],h['sha256'],wid,wm_hash,mid,seed]); pending=[]
+                for t,c in cond:
+                    cid=stable([ek,t,c.id,repr(c)]); planned.append((cid,config_id,mid,access(mid),t))
+                    if store.has(cid): done+=1
+                    else: pending.append((t,c,cid))
+                if pending: tasks.append((h,wid,wm,mid,mp,ek,pending,str(out),config_id,seed))
+    store.plan(planned); total=len(planned); start=time.monotonic(); initial=done; failed=0; last_export=start; last_snapshot=start
+    progress(store.out,track,total,done,failed,start,initial)
+    try:
+        for rows in parallel_results(_evaluate_task,tasks,workers,_init_worker,(profile,ids,variants)):
+            store.put_many(rows); ok=sum(r['status']=='complete' for r in rows); done+=ok; failed+=len(rows)-ok
+            print(f"[{track}] {done}/{total} complete, {failed} failed; {rows[0]['host']} {rows[0]['method']}",flush=True)
+            progress(store.out,track,total,done,failed,start,initial)
+            now=time.monotonic()
+            if now-last_export>=600: report(store,config_id); last_export=now
+            if now-last_snapshot>=1800: store.snapshot(); last_snapshot=now
+    finally:
+        report(store,config_id); store.snapshot(); progress(store.out,track,total,done,failed,start,initial,final=True)
     return store
 
 def report(store,config_id=None):
     frame=store.frame(); out=store.out
+    query='select method,access,track,count(*) expected from planned'; params=()
+    if config_id is not None: query+=' where config_id=?'; params=(config_id,)
+    keys=['method','access','track']; coverage=pd.read_sql_query(query+' group by method,access,track',store.db,params=params)
+    if not frame.empty and config_id is not None: frame=frame[frame.config_id==config_id]
+    if not coverage.empty:
+        counts=frame.groupby(keys).status.agg(complete=lambda x:(x=='complete').sum(),failed=lambda x:(x=='failed').sum()).reset_index() if not frame.empty else pd.DataFrame(columns=keys+['complete','failed'])
+        coverage=coverage.merge(counts,on=keys,how='left'); coverage[['complete','failed']]=coverage[['complete','failed']].fillna(0).astype(int); coverage['pending']=coverage.expected-coverage.complete-coverage.failed; coverage.to_csv(out/'coverage.csv',index=False)
     if frame.empty: return
-    if config_id is not None: frame=frame[frame.config_id==config_id]
     frame.to_csv(out/'all_cases.csv',index=False)
     frame[frame.status!='complete'].to_csv(out/'failures.csv',index=False)
     for t in frame.track.unique(): frame[frame.track==t].to_csv(out/f'{t}_results.csv',index=False)
     good=frame[frame.status=='complete'].copy()
-    keys=['method','access','track']; coverage=frame.groupby(keys).status.agg(expected='size',complete=lambda x:(x=='complete').sum()).reset_index(); coverage.to_csv(out/'coverage.csv',index=False)
+    keys=['method','access','track'];
+    if coverage.empty: coverage=frame.groupby(keys).status.agg(expected='size',complete=lambda x:(x=='complete').sum()).reset_index(); coverage.to_csv(out/'coverage.csv',index=False)
     if good.empty: return
     metrics=[c for c in ['ber','nc','ncc','psnr','ssim','mse','clean_psnr','embed_ms','extract_ms','recovery','exact_recovery','ber_bound'] if c in good]
     summary=good.groupby(keys)[metrics].mean().reset_index().merge(coverage,on=keys); summary.to_csv(out/'summary.csv',index=False)
@@ -173,58 +245,84 @@ def report(store,config_id=None):
             if None not in (a,b,s1,s2): interactions.append({'method':mid,'host':h,'payload':wid,'pair':i,'order_gap':abs(a-b),'interaction_a':a-max(s1,s2),'interaction_b':b-max(s1,s2)})
     pd.DataFrame(interactions).to_csv(out/'order_interaction.csv',index=False)
 
-def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None):
-    """Separate held-out negative hosts, fixed reference per test, per-condition thresholds."""
+def _negative_task(task):
+    h,cond,out,seed,code,env_id,profile_id,refs=task
+    host=host_image(h['path']); engine=_WORKER['engine']; m=_WORKER['methods']; rows=[]
+    if sha(h['path'])!=h['sha256']: raise RuntimeError('Negative host changed')
+    labels=list(refs); matrix=np.stack([to_bits(refs[k]) for k in labels])
+    for t,c in cond:
+        image=None
+        for mid,method in m.items():
+            kid=stable([code,env_id,profile_id,seed,h['sha256'],mid,t,repr(c),'null']); p=Path(out)/'negative_cache'/f'{kid}.json'
+            cached=json.loads(p.read_text()) if p.exists() else None
+            if cached is not None and cached['status']=='complete': row=cached
+            else:
+                row={'method':mid,'split':h['split'],'host':h['id'],'track':t,'case':c.id,'status':'failed'}
+                try:
+                    if image is None:
+                        y,_=apply(engine,host,t,c,int(stable([h['id'],c.id,seed])[:8],16)); image=normalize(y)
+                    pred=method.extract(image); row.update(status='complete',prediction=np.packbits(to_bits(pred)).tobytes().hex())
+                except Exception as e: row['error']=f'{type(e).__name__}: {e}'
+                atomic_json(p,row)
+            if row['status']=='complete':
+                pred=np.unpackbits(np.frombuffer(bytes.fromhex(row['prediction']),dtype=np.uint8)); scores=np.mean(matrix==pred[None,:],axis=1)
+                rows.extend({**row,'reference':label,'score':float(score)} for label,score in zip(labels,scores))
+            else: rows.extend({**row,'reference':label} for label in labels)
+    return rows
+
+def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=1,condition_ids=None):
+    """Held-out negatives; parallel extraction and vectorized reference scoring."""
     from .proposal import balanced
     store=Store(out); positives=store.frame(); rows=[]; results=[]
     scope=store.out/'run_identity.json'
     if scope.exists():
         expected=stable([code_hash(),stable({'indices':profile.indices.tolist(),'delta':profile.delta,'down':profile.down.tolist(),'up':profile.up.tolist()}),seed,stable(manifest),environment()])
         if json.loads(scope.read_text())['config_id']!=expected: raise RuntimeError('Detection scope differs from main benchmark; use matching run')
-    public=[x for x in ids if x in NULL_COMPATIBLE]
-    excluded=[x for x in ids if x not in NULL_COMPATIBLE]
-    (store.out/'detection_scope.json').write_text(json.dumps({'included':public,'excluded':excluded,'camd_qim2024':'Embedding-derived label map required; null protocol not implemented'},indent=2))
-    cond=conditions('all')[:case_limit]; code=code_hash(); profile_id=stable([profile.indices.tolist(),profile.delta,profile.down.tolist(),profile.up.tolist()]); m=methods(public,profile); env_id=stable(environment())
+    public=[x for x in ids if x in NULL_COMPATIBLE]; excluded=[x for x in ids if x not in NULL_COMPATIBLE]
+    cond=[(t,c) for t,c in conditions('all') if condition_ids is None or c.id in condition_ids][:case_limit]
+    atomic_json(store.out/'detection_scope.json',{'included':public,'excluded':excluded,'conditions':[c.id for _,c in cond],'camd_qim2024':'Embedding-derived label map required; null protocol not implemented'})
+    code=code_hash(); profile_id=stable([profile.indices.tolist(),profile.delta,profile.down.tolist(),profile.up.tolist()]); env_id=stable(environment())
     refs=dict(payloads(root,'bundled_reference',seed)); refs.update(random1=balanced(seed),random2=balanced(seed+1))
-    with Engine() as engine:
-        for h in manifest['hosts']:
-            if h['split'] not in {'negative_calibration','negative_test'}: continue
-            host=host_image(h['path'])
-            if sha(h['path'])!=h['sha256']: raise RuntimeError('Negative host changed')
-            for t,c in cond:
-                image=None
-                for mid,method in m.items():
-                    kid=stable([code,env_id,profile_id,seed,h['sha256'],mid,t,repr(c),'null']); p=store.out/'negative_cache'/f'{kid}.json'; p.parent.mkdir(exist_ok=True)
-                    cached=json.loads(p.read_text()) if p.exists() else None
-                    if cached is not None and cached['status']=='complete': row=cached
-                    else:
-                        row={'method':mid,'split':h['split'],'host':h['id'],'track':t,'case':c.id,'status':'failed'}
-                        try:
-                            if image is None: image,_=apply(engine,host,t,c,int(stable([h['id'],c.id,seed])[:8],16))
-                            pred=method.extract(normalize(image)); row.update(status='complete',prediction=np.packbits(to_bits(pred)).tobytes().hex())
-                        except Exception as e: row['error']=f'{type(e).__name__}: {e}'
-                        tmp=p.with_suffix('.tmp'); tmp.write_text(json.dumps(row)); tmp.replace(p)
-                    for label,ref in refs.items():
-                        r={**row,'reference':label}
-                        if row['status']=='complete': r['score']=float(np.mean(np.unpackbits(np.frombuffer(bytes.fromhex(row['prediction']),dtype=np.uint8))==to_bits(ref)))
-                        rows.append(r)
-    neg=pd.DataFrame(rows); neg.to_csv(store.out/'negative_scores.csv',index=False)
+    (store.out/'negative_cache').mkdir(exist_ok=True)
+    tasks=[(h,cond,str(out),seed,code,env_id,profile_id,refs) for h in manifest['hosts'] if h['split'] in {'negative_calibration','negative_test'}]
+    total=len(tasks)*len(cond)*len(public); done=failed=0; start=time.monotonic(); last=start
+    progress(store.out,'detection',total,done,failed,start)
+    try:
+        for batch in parallel_results(_negative_task,tasks,workers,_init_worker,(profile,public,None)):
+            rows.extend(batch); ok=sum(r['status']=='complete' for r in batch)//len(refs); done+=ok; failed+=len(batch)//len(refs)-ok
+            if (done+failed)%(len(cond)*len(public)*10 or 1)==0: print(f'[detection] {done}/{total} complete; {failed} failed',flush=True)
+            progress(store.out,'detection',total,done,failed,start)
+            if time.monotonic()-last>=600:
+                pd.DataFrame(rows).to_csv(store.out/'negative_scores.csv',index=False); last=time.monotonic()
+    finally:
+        progress(store.out,'detection',total,done,failed,start,final=True)
+        pd.DataFrame(rows).to_csv(store.out/'negative_scores.csv',index=False)
+    neg=pd.DataFrame(rows)
+    store.db.close()
     if positives.empty or neg.empty or 'score' not in neg: return
     positives=positives[(positives.status=='complete') & (positives.seed==seed)]; wrong=[]
-    for row in positives.to_dict('records'):
+    selected=positives[positives.method.isin(public)&positives.case.isin([c.id for _,c in cond])] if condition_ids is not None else positives
+    for row in selected.to_dict('records'):
         pred=np.unpackbits(np.frombuffer(bytes.fromhex(row['prediction']),dtype=np.uint8)); truth=np.unpackbits(np.frombuffer(bytes.fromhex(row['truth']),dtype=np.uint8))
         for label,ref in refs.items():
             other=to_bits(ref)
             if not np.array_equal(other,truth): wrong.append({'method':row['method'],'host':row['host'],'payload':row['payload'],'track':row['track'],'case':row['case'],'reference':label,'score':float(np.mean(pred==other))})
     wrong=pd.DataFrame(wrong); wrong.to_csv(store.out/'wrong_message_scores.csv',index=False)
+    pos_groups={k:g.groupby('host').bit_accuracy.mean() for k,g in selected.groupby(['method','track','case','payload'])}
+    wrong_groups={k:g.groupby('host').score.max() for k,g in wrong.groupby(['method','track','case','reference'])} if not wrong.empty else {}
+    # Do not estimate detection rates from an incomplete (unordered) negative subset.
+    if done!=total:
+        for name in ('detection_results.csv','outcome_results.csv'):
+            (store.out/name).unlink(missing_ok=True)
+        return
     for (mid,t,c,ref),g in neg[neg.status=='complete'].groupby(['method','track','case','reference']):
         a=g[g.split=='negative_calibration'].score; b=g[g.split=='negative_test'].score
-        pos=positives[(positives.method==mid)&(positives.track==t)&(positives.case==c)&(positives.payload==ref)].groupby('host').bit_accuracy.mean()
+        pos=pos_groups.get((mid,t,c,ref),pd.Series(dtype=float))
         if not len(a) or not len(b) or not len(pos): continue
         for alpha in [.01,.001]:
             result=evaluate(a,b,pos,alpha)
             if not wrong.empty:
-                w=wrong[(wrong.method==mid)&(wrong.track==t)&(wrong.case==c)&(wrong.reference==ref)].groupby('host').score.max()
+                w=wrong_groups.get((mid,t,c,ref),pd.Series(dtype=float))
                 result.update(wrong_message_hosts=len(w),wrong_message_host_fpr=float(np.mean(w>result['threshold'])) if len(w) else None)
             results.append({'method':mid,'track':t,'case':c,'payload':ref,**result})
     pd.DataFrame(results).to_csv(store.out/'detection_results.csv',index=False)

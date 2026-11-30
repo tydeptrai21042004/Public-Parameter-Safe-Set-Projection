@@ -31,7 +31,9 @@ def main():
     negpath=root/'negative_scores.csv'
     if negpath.exists():
         from sklearn.metrics import roc_curve
-        neg=pd.read_csv(negpath); f,ax=plt.subplots(); count=0
+        try: neg=pd.read_csv(negpath)
+        except pd.errors.EmptyDataError: neg=pd.DataFrame()
+        f,ax=plt.subplots(); count=0
         if 'score' in neg:
             for mid,g in neg[(neg.status=='complete')&(neg.split=='negative_test')&(neg.track=='clean')&(neg.reference=='logo1')].groupby('method'):
                 pos=df[(df.method==mid)&(df.track=='clean')&(df.payload=='logo1')].bit_accuracy

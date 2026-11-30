@@ -82,7 +82,7 @@ def host_image(path):
         im=ImageOps.exif_transpose(im).convert('RGB')
         return np.array(ImageOps.fit(im,(512,512),method=Image.Resampling.LANCZOS))
 
-def prepare(root,output,download=False,negatives=1000,seed=42):
+def prepare(root,output,download=False,negatives=1000,seed=42,dev_per_source=20,test_per_source=50):
     root=Path(root); out=Path(output); out.mkdir(parents=True,exist_ok=True)
     records=[]; seen=set(); rng=np.random.default_rng(seed)
     def add(dataset,path,split):
@@ -95,7 +95,7 @@ def prepare(root,output,download=False,negatives=1000,seed=42):
         for name,url in SOURCES.items():
             archive=out/(name+'.zip'); d=out/name; d.mkdir(exist_ok=True)
             ensure_archive(name,archive)
-            counts={'development':20,'test':50}
+            counts={'development':dev_per_source,'test':test_per_source}
             if name=='coco': counts.update(negative_calibration=negatives//2,negative_test=negatives-negatives//2)
             with zipfile.ZipFile(archive) as z:
                 members=sorted(n for n in z.namelist() if Path(n).suffix.lower() in {'.png','.jpg','.jpeg'} and not n.startswith('__MACOSX'))

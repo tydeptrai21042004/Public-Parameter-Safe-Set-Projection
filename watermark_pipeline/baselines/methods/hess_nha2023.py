@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 import math
+from functools import lru_cache
 
 import numpy as np
 from scipy import linalg
@@ -26,25 +27,18 @@ def _funit8_cast(mat: np.ndarray) -> np.ndarray:
     return out
 
 
+@lru_cache(maxsize=128)
+def _arnold_index(n,iterations):
+    x,y=np.indices((n,n)); x=x.ravel(); y=y.ravel()
+    for _ in range(iterations): x,y=(x+y)%n,(x+2*y)%n
+    return x*n+y
+
 def _arnold_transform(mat: np.ndarray, iterations: int) -> np.ndarray:
-    """Arnold cat-map: (x,y) -> ((x+y) mod N, (x+2y) mod N)."""
-    src = np.asarray(mat).copy()
-    if src.ndim != 2 or src.shape[0] != src.shape[1]:
-        raise ValueError(f"Arnold transform requires a square 2D array, got {src.shape}")
-    n = src.shape[0]
-    k = int(iterations)
-    if k == 0:
-        return src
-    # Small watermark size, explicit indexing is clearer and deterministic.
-    for _ in range(k):
-        dst = np.zeros_like(src)
-        for x in range(n):
-            for y in range(n):
-                dst[(x + y) % n, (x + 2 * y) % n] = src[x, y]
-        src = dst
-    return src
+    src=np.asarray(mat)
+    if src.ndim!=2 or src.shape[0]!=src.shape[1]: raise ValueError('Arnold transform requires a square 2D array')
+    dst=np.empty_like(src); dst.flat[_arnold_index(src.shape[0],max(0,int(iterations)))]=src.ravel(); return dst
 
-
+@lru_cache(maxsize=32)
 def _arnold_period(n: int, max_iter: int = 4096) -> int:
     idx = np.arange(n * n, dtype=np.int32).reshape(n, n)
     cur = idx.copy()
@@ -280,7 +274,7 @@ class HessNha2023Hessenberg:
                 for ch in key.embed_channels:
                     block = img[y : y + bs, x : x + bs, ch].astype(np.float64)
                     try:
-                        hess, _q = linalg.hessenberg(block, calc_q=True)
+                        hess = linalg.hessenberg(block, calc_q=False, check_finite=False)
                         bit, conf = _extract_bit_h22(float(hess[1, 1]), key.quantization_step)
                     except linalg.LinAlgError:
                         linerr_blocks += 1

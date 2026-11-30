@@ -13,7 +13,7 @@ from .workflows import operational24
 L=4096
 
 def spectrum(image):
-    return np.fft.rfft2(core._analyze(normalize(image)),axes=(-2,-1),norm='ortho')
+    return np.fft.rfft2(core._analyze(image if image.shape==(512,512,3) and image.dtype==np.uint8 else normalize(image)),axes=(-2,-1),norm='ortho')
 
 def coordinates(image, indices):
     return np.abs(spectrum(image)[tuple(np.asarray(indices).T)])
@@ -67,12 +67,17 @@ class Proposal:
         marked,clipped=core._integer_synthesis(host,delta_maps,use_acceleration=True)
         return marked,target,coordinates(marked,p.indices)-target,int(clipped)
     def embed(self,host,watermark): return self.embed_details(host,watermark)[0],None
-    def extract(self,marked,key=None,*,host_rgb=None):
-        return (extract_bits(coordinates(marked,self.profile.indices),delta=self.profile.delta).reshape(64,64)*255).astype(np.uint8)
-    def diagnostic(self,observed,target,syn,bits):
-        p=self.profile; total=coordinates(observed,p.indices)-target
-        # Boundary equality is conservatively counted as violation.
-        return {'ber_bound':float(np.mean((total<=-p.down)|(total>=p.up))), 'synthesis_abs_mean':float(np.mean(abs(syn))), 'journey_abs_mean':float(np.mean(abs(total-syn))), 'guard_violation':float(np.mean((total<=-p.down)|(total>=p.up)))}
+    def observe(self,marked): return coordinates(marked,self.profile.indices)
+    def decode_coordinates(self,z):
+        return (extract_bits(z,delta=self.profile.delta).reshape(64,64)*255).astype(np.uint8)
+    def extract(self,marked,key=None,*,host_rgb=None): return self.decode_coordinates(self.observe(marked))
+    def diagnostic_coordinates(self,z,target,syn):
+        p=self.profile; total=z-target
+        violation=float(np.mean((total<=-p.down)|(total>=p.up)))
+        return {'ber_bound':violation,'synthesis_abs_mean':float(np.mean(abs(syn))), 'journey_abs_mean':float(np.mean(abs(total-syn))), 'guard_violation':violation}
+    def diagnostic(self,observed,target,syn,bits): return self.diagnostic_coordinates(self.observe(observed),target,syn)
+    def extract_diagnostic(self,observed,target,syn):
+        z=self.observe(observed); return self.decode_coordinates(z),self.diagnostic_coordinates(z,target,syn)
 
 def balanced(seed):
     b=np.repeat(np.arange(2,dtype=np.uint8),2048); np.random.default_rng(seed).shuffle(b); return b.reshape(64,64)*255

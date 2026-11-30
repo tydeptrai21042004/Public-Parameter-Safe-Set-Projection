@@ -64,3 +64,61 @@ The test suite uses the bundled pepper image and installed codecs/Chromium/PyMuP
 ### Additional traditional comparators
 
 DC-DM and DC-STDM (Chen & Wornell, 2001), CAMD-QIM (Mao et al., 2024), and Hahn-DM (Elbatawy et al., 2026) are available in the revision runner. `--methods new` selects exactly these four. `--methods all` includes all retained baselines and the new methods. CAMD-QIM requires an embedding-derived map and is not in the blind ranking. Use a fresh output directory after applying this patch. See [BASELINE_ADDITIONS.md](BASELINE_ADDITIONS.md) for citations, parameters, reproduction limitations and test instructions.
+
+## V26 fast research protocol (Kaggle, CPU)
+
+The new default shell pipeline is `fast`, targeting 8–10 hours of computation
+and reporting with an 11-hour orchestration limit (not a measured full-run guarantee).
+Use the updated entry point, **not the old sequence of `--methods all` calls**.
+
+```bash
+python -m pip install -e .
+python -m playwright install --with-deps chromium
+python scripts/run_revision.py --mode fast --track all --workers auto --seed 42 --time-budget-hours 11 --resume --export-zip
+```
+
+Or run `bash scripts/run_revision_all.sh`. Enable internet access; CPU is sufficient.
+A system Chromium can be selected with `CHROMIUM_PATH`. Installation is outside the
+orchestrator's budget; start it promptly and use a shorter budget if setup is unusually slow.
+Use `--workers 2` or another explicit count if memory is limited. The automatic count
+checks CPU affinity, cgroup limits and a conservative memory budget, capped at eight.
+
+### Fixed fast protocol
+
+- 20 development hosts (10 DIV2K, 10 COCO); 32 test hosts (12 bundled, 10 DIV2K, 10 COCO).
+- 500 negative calibration and 500 negative test hosts, disjoint by normalized pixel hash.
+- 9 methods: proposal, DM-QIM, STDM-QIM, DC-DM, DC-STDM, Hess-Nha, blind QWT-QSVD,
+  CAMD-QIM (separate semi-blind access class), Hahn-DM. Two 4096-bit payloads per host.
+- Main benchmark: clean + all 60 normal attacks + all 24 operational workflows (48,960 unique cases).
+- Diagnostics: 12 stratified test hosts, 12 order/composition conditions, nine methods (2,592 additional cases).
+- Detection: six null-compatible methods, 1,000 negatives, seven fixed conditions:
+  clean, N02, N14, N37, R08, R11, R20 (42,000 negative extractions).
+  The 1% FPR target is primary; 0.1% is unresolved at 500 calibration hosts.
+- Ablation: 8 stratified test hosts, seven variants, two payloads, 13 fixed conditions (1,456 cases).
+- Sensitivity: 12 stratified development hosts, nine variants, two payloads, same 13 conditions (2,808 cases).
+  These conditions are clean, N02, N05, N14, N26, N37, N44, R02, R05, R08, R11, R17, R20.
+- Seed 42 by default. Main attack and workflow definitions, receiver access policies and mathematical bounds are unchanged.
+
+Smoke and pilot modes exercise the pipeline on small disjoint local subsets; their outputs
+are not publication results. Run `--mode smoke --workers 2 --time-budget-hours 0.3 --export-zip`
+for a local end-to-end check. The older full protocol remains available through `--mode full`
+and the original per-track commands above; it is not expected to fit 12 hours.
+
+### Runtime and recovery
+
+The main process schedules independent embedding tasks and stores rows in batch transactions;
+worker processes do not write the main SQLite database. Stage metrics, cached extraction,
+vectorized Arnold maps and batched QSVD extraction reduce redundant numerical work.
+The pipeline allocates the remaining compute budget across stages, maintains progress JSON,
+exports CSV periodically, and snapshots SQLite. A stage can terminate incomplete at its
+budget rather than prevent later stages from running. The final pipeline exit code is 2
+if any mandatory stage is incomplete/failed. No evaluation is fabricated or counted as
+complete simply because a task was attempted. Check `pipeline_status.json`, `coverage.csv`
+and `final_report.md` before using results. ETA is based on observed task throughput, not a guarantee.
+
+Default outputs are `revision_results_fast_v26/` and `revision_results_fast_v26.zip`;
+source data are in `revision_data_fast_v26/`. Re-run the same command with the same data and
+output directory to resume. Restore the ZIP and the identical dataset manifest and paths
+when migrating to another session. V25 caches cannot be mixed with V26. The ZIP includes
+measured results and available caches; deadline-related omitted files are declared in
+`archive_status.json`. The local working directory alone is not durable across Kaggle resets.
