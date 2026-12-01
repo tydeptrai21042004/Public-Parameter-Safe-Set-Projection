@@ -4,7 +4,7 @@ import numpy as np
 from watermark_pipeline.revision.fast_runtime import FAST_METHODS, DETECTION_IDS, SENSITIVITY_IDS, stratified_hosts
 from watermark_pipeline.revision.runner import Store, run, conditions, run_detection
 from watermark_pipeline.revision.data import prepare, host_image
-from watermark_pipeline.revision.proposal import Proposal, legacy_profile, balanced
+from watermark_pipeline.revision.proposal import Proposal, uniform_profile, balanced
 from watermark_pipeline.baselines.common.chaos import arnold_scramble, arnold_unscramble
 from watermark_pipeline.baselines.methods.hess_nha2023 import _arnold_transform
 from watermark_pipeline.revision.runner import methods
@@ -36,7 +36,7 @@ class FastRevisionTests(unittest.TestCase):
             old,_=hessenberg(block,calc_q=True); new=hessenberg(block,calc_q=False,check_finite=False)
             self.assertEqual(_extract_bit_h22(old[1,1],15),_extract_bit_h22(new[1,1],15))
     def test_proposal_shared_coordinates(self):
-        p=Proposal(legacy_profile()); host=host_image(ROOT/'data/host/pepper.bmp'); wm=balanced(42)
+        p=Proposal(uniform_profile()); host=host_image(ROOT/'data/host/pepper.bmp'); wm=balanced(42)
         marked,t,s,_=p.embed_details(host,wm); pred,diag=p.extract_diagnostic(marked,t,s)
         np.testing.assert_array_equal(pred,p.extract(marked)); self.assertEqual(diag,p.diagnostic(marked,t,s,wm))
     def test_qsvd_scalar_equivalence(self):
@@ -50,7 +50,7 @@ class FastRevisionTests(unittest.TestCase):
             np.testing.assert_array_equal(m.extract(img,key),ref)
     def test_parallel_resume_and_coverage(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d); manifest=prepare(ROOT,p/'data'); profile=legacy_profile(); ids=['dm_qim','proposal_msscp']
+            p=Path(d); manifest=prepare(ROOT,p/'data'); profile=uniform_profile(); ids=['dm_qim','proposal_msscp']
             a=run(ROOT,manifest,profile,p/'serial',ids,'normal',max_hosts=1,case_limit=2)
             b=run(ROOT,manifest,profile,p/'parallel',ids,'normal',max_hosts=1,case_limit=2,workers=2)
             fa=a.frame().sort_values('id'); fb=b.frame().sort_values('id')

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "msscp-journey-watermark"
-version = "27.0.0"
-description = "Maximal safe-set coset projection and fair real-life cross-media journey benchmarking"
+version = "28.0.0"
+description = "Journey-conditioned orthogonal Fourier safe-set projection and image benchmarking"
 requires-python = ">=3.10"
 dependencies = [
   "numpy>=2.0",
@@ -26,6 +26,3 @@ dependencies = [
 where = ["."]
 include = ["watermark_pipeline*"]
 
-[project.scripts]
-watermark-benchmark = "watermark_pipeline.baselines.benchmark:main"
-watermark-multimedia = "watermark_pipeline.multimedia_runner:main"

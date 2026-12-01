@@ -7,13 +7,13 @@ for _k in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","NUMEXPR_N
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from watermark_pipeline.revision.data import prepare,host_image,sha
-from watermark_pipeline.revision.proposal import calibrate,Profile,legacy_profile,Proposal
+from watermark_pipeline.revision.proposal import calibrate,Profile,Proposal
 from watermark_pipeline.revision.workflows import Engine
 from watermark_pipeline.revision.runner import run,run_detection,ablations,BLIND,SIDE,NEW_BASELINES,stable
 from watermark_pipeline.revision.fast_runtime import worker_count,DETECTION_IDS,SENSITIVITY_IDS
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--track',choices=['prepare','calibrate','all','normal','operational','diagnostics','detection','ablation','hyperparameters','baseline-validation','matched','security','mathematics'],default='all'); p.add_argument('--data-dir',default='revision_data'); p.add_argument('--output',default='revision_results'); p.add_argument('--download',action='store_true'); p.add_argument('--negative-hosts',type=int,default=1000); p.add_argument('--methods',nargs='+',default=['primary']); p.add_argument('--seed',type=int,default=42); p.add_argument('--max-hosts',type=int); p.add_argument('--case-limit',type=int); p.add_argument('--dev-limit',type=int); p.add_argument('--quantile',type=float,default=.8); p.add_argument('--weight',type=float,default=.1); p.add_argument('--resume',action='store_true',help='SQLite always resumes completed matching cases'); p.add_argument('--legacy-pilot',action='store_true',help='Explicit uncalibrated smoke-only profile; not publication proposal'); p.add_argument('--mode',choices=['fast','full','smoke','pilot'],default='full'); p.add_argument('--workers',default=None); p.add_argument('--time-budget-hours',type=float,default=11); p.add_argument('--export-zip',action='store_true'); p.add_argument('--dev-per-source',type=int,default=20); p.add_argument('--test-per-source',type=int,default=50); p.add_argument('--condition-ids',nargs='+'); p.add_argument('--sensitivity-dev-limit',type=int,default=None); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--track',choices=['prepare','calibrate','all','normal','operational','diagnostics','detection','ablation','hyperparameters','baseline-validation','matched','security','mathematics'],default='all'); p.add_argument('--data-dir',default='revision_data'); p.add_argument('--output',default='revision_results'); p.add_argument('--download',action='store_true'); p.add_argument('--negative-hosts',type=int,default=1000); p.add_argument('--methods',nargs='+',default=['primary']); p.add_argument('--seed',type=int,default=42); p.add_argument('--max-hosts',type=int); p.add_argument('--case-limit',type=int); p.add_argument('--dev-limit',type=int); p.add_argument('--resume',action='store_true',help='SQLite always resumes completed matching cases'); p.add_argument('--mode',choices=['fast','full','smoke','pilot'],default='full'); p.add_argument('--workers',default=None); p.add_argument('--time-budget-hours',type=float,default=11); p.add_argument('--export-zip',action='store_true'); p.add_argument('--dev-per-source',type=int,default=20); p.add_argument('--test-per-source',type=int,default=50); p.add_argument('--condition-ids',nargs='+'); p.add_argument('--sensitivity-dev-limit',type=int,default=None); args=p.parse_args()
     if args.mode!='full':
         if args.track!='all': p.error('--mode fast/pilot/smoke orchestrates all tracks; use --mode full for individual tracks')
         from run_fast_revision import orchestrate
@@ -37,13 +37,11 @@ def main():
     for r in dev:
         if sha(r['path'])!=r['sha256']: raise SystemExit('Development image changed')
     from watermark_pipeline.revision.runner import code_hash
-    signature=stable([[(r['id'],r['sha256']) for r in dev],args.seed,args.quantile,args.weight,args.legacy_pilot,code_hash()])
+    signature=stable([[(r['id'],r['sha256']) for r in dev],args.seed,code_hash()])
     if args.track=='calibrate' or not profile_file.exists():
-        if args.legacy_pilot: profile=legacy_profile()
-        else:
-            with Engine() as e: profile=calibrate([host_image(r['path']) for r in dev],e,args.seed,args.quantile,args.weight)
-        profile.metadata['signature']=signature; profile.metadata['manifest_sha256']=sha(mf); profile.metadata['legacy_pilot']=args.legacy_pilot; profile.save(profile_file)
-        print('Profile:',profile.metadata.get('field_counts'),profile.delta,flush=True)
+        with Engine() as e: profile=calibrate([host_image(r['path']) for r in dev],e,args.seed)
+        profile.metadata['signature']=signature; profile.metadata['manifest_sha256']=sha(mf); profile.save(profile_file)
+        print('Profile validation:',profile.metadata.get('validation'),flush=True)
     else:
         profile=Profile.load(profile_file)
         if profile.metadata.get('manifest_sha256')!=sha(mf): raise SystemExit('Manifest mismatch; use a fresh output directory')
@@ -71,22 +69,15 @@ def main():
         (out/'ablation_scope.json').write_text(json.dumps(scope,indent=2))
         run(root,manifest,profile,out/'ablation',ids,'ablation',args.seed,args.max_hosts,args.case_limit,unique,workers,condition_ids); return
     if args.track=='hyperparameters':
-        # Development-only, one-dimensional sensitivity of the actual V27
-        # operator. Period changes require refitting transport (calibration table).
+        # Development-only sensitivity of the same mathematical operator.
         import numpy as np
         from watermark_pipeline.revision.fast_runtime import stratified_hosts
         from watermark_pipeline.revision.runner import profile_identity
-        p=profile; d=p.delta; tr=p.metadata.get('transport'); variants={}
-        if tr is not None:
-            md={k:v for k,v in p.metadata.items() if k not in ('matched_50','v26_reference','additive_transport','calibration_candidates')}
-            for penalty in (.025,.05,.1,.2,.4):
-                variants[f'A_penalty_{penalty}']=Proposal(Profile(p.indices,d,p.down,p.up,{**md,'transport':{**tr,'penalty':penalty}}))
-            reserve=np.asarray(p.metadata['synthesis_reserve']); guard=np.minimum(d/2,np.maximum(.415*d,reserve+.05))
-            variants['A_narrow_safe_set']=Proposal(Profile(p.indices,d,guard,guard,md))
-            guard=np.minimum(d/2,np.maximum(.25*d,reserve+.05))
-            variants['A_wide_safe_set']=Proposal(Profile(p.indices,d,guard,guard,md))
-        else:
-            variants={f'A_delta_{d}':Proposal(legacy_profile(d,.085)) for d in (10,14.5,20)}
+        p=profile; d=p.delta; variants={}
+        for factor in (.8,.9,1.,1.1,1.2):
+            variants[f'A_period_scale_{factor}']=Proposal(Profile(p.indices,d*factor,p.down*factor,p.up*factor,{}))
+        for frac in (.25,.415):
+            variants[f'A_guard_fraction_{frac}']=Proposal(Profile(p.indices,d,d*frac,d*frac,{}))
         unique={}; seen=set()
         for name,m in variants.items():
             key=stable(profile_identity(m.profile))

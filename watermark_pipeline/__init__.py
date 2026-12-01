@@ -1,3 +1,2 @@
-"""MSSCP-Journey: one merged cross-media watermark research package."""
-
-__version__ = "25.0.0"
+"""Public-parameter image watermarking and journey benchmarking."""
+__version__ = "28.0.0"

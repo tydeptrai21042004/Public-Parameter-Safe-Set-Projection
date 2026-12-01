@@ -33,9 +33,9 @@ def orchestrate(args):
     deadline=started+budget; reserve=min(1800,max(30,budget*.08)); compute_end=deadline-reserve
     root=Path(__file__).resolve().parents[1]; script=root/'scripts/run_revision.py'
     out=Path(args.output).resolve(); data=Path(args.data_dir).resolve()
-    # Isolate changed protocol from V25 outputs and from other execution modes.
-    if args.output=='revision_results': out=out.with_name('revision_results_'+args.mode+'_v27')
-    if args.data_dir=='revision_data': data=data.with_name('revision_data_'+args.mode+'_v27')
+    # Isolate changed protocol from earlier outputs and from other execution modes.
+    if args.output=='revision_results': out=out.with_name('revision_results_'+args.mode+'_v28')
+    if args.data_dir=='revision_data': data=data.with_name('revision_data_'+args.mode+'_v28')
     out.mkdir(parents=True,exist_ok=True)
     fast=args.mode=='fast'; smoke=args.mode=='smoke'; workers=worker_count(args.workers or 'auto')
     methods=FAST_METHODS if not smoke else ['proposal_msscp','dm_qim']
@@ -45,8 +45,8 @@ def orchestrate(args):
     # Smoke/pilot intentionally use tiny local disjoint datasets unless --download.
     download=fast or args.download
     env={**os.environ,'MSSCP_FAST':'1','MSSCP_NUM_THREADS':'1','PYTHONUNBUFFERED':'1','MPLBACKEND':'Agg'}
-    base=[sys.executable,str(script),'--mode','full','--data-dir',str(data),'--output',str(out),'--seed',str(args.seed),'--workers',str(workers),'--dev-per-source',str(dev),'--test-per-source',str(test),'--negative-hosts',str(negatives),'--quantile',str(args.quantile),'--weight',str(args.weight),'--resume']
-    config={'version':'27','mode':args.mode,'seed':args.seed,'workers':workers,'dev_per_source':dev,'test_per_source':test,'negative_hosts':negatives,'methods':methods,'normal_conditions':60,'operational_conditions':24,'diagnostic_host_limit':12 if fast else hosts,'ablation_host_limit':8 if fast else hosts,'sensitivity_dev_limit':12 if fast else hosts,'sensitivity_conditions':sorted(SENSITIVITY_IDS),'detection_conditions':sorted(DETECTION_IDS),'matched_targets':[48,50],'matched_host_limit':12 if fast else hosts,'security_host_limit':8 if fast else hosts,'download':download,'quantile':args.quantile,'weight':args.weight}
+    base=[sys.executable,str(script),'--mode','full','--data-dir',str(data),'--output',str(out),'--seed',str(args.seed),'--workers',str(workers),'--dev-per-source',str(dev),'--test-per-source',str(test),'--negative-hosts',str(negatives),'--resume']
+    config={'version':'28','mode':args.mode,'seed':args.seed,'workers':workers,'dev_per_source':dev,'test_per_source':test,'negative_hosts':negatives,'methods':methods,'normal_conditions':60,'operational_conditions':24,'diagnostic_host_limit':12 if fast else hosts,'ablation_host_limit':8 if fast else hosts,'sensitivity_dev_limit':12 if fast else hosts,'sensitivity_conditions':sorted(SENSITIVITY_IDS),'detection_conditions':sorted(DETECTION_IDS),'matched_targets':[48,50],'matched_host_limit':12 if fast else hosts,'security_host_limit':8 if fast else hosts,'download':download}
     cfg=out/'fast_config.json'
     if cfg.exists():
         old=json.loads(cfg.read_text()); old.pop('workers',None); compare={k:v for k,v in config.items() if k!='workers'}
@@ -104,7 +104,7 @@ def orchestrate(args):
     with (out/'runtime_profile.csv').open('w',newline='') as f:
         columns=['stage','status','budget_seconds','planned','complete','failed','pending','elapsed_seconds','eta_seconds']; writer=csv.DictWriter(f,fieldnames=columns,extrasaction='ignore'); writer.writeheader()
         for name,r in status['stages'].items(): writer.writerow({'stage':name,'status':r['status'],'budget_seconds':r.get('budget_seconds'),**{k:v for k,v in r.get('coverage',{}).items() if k!='status'}})
-    lines=['# V27 execution report','',f"Mode: {args.mode}; pipeline status: **{status['status']}**.",f"Compute and reporting elapsed: {status['elapsed_seconds']/3600:.3f} hours.",'','| Stage | Status | Complete / planned | Failed | Pending |','|---|---|---:|---:|---:|']
+    lines=['# V28 execution report','',f"Mode: {args.mode}; pipeline status: **{status['status']}**.",f"Compute and reporting elapsed: {status['elapsed_seconds']/3600:.3f} hours.",'','| Stage | Status | Complete / planned | Failed | Pending |','|---|---|---:|---:|---:|']
     for name,r in status['stages'].items():
         c=r.get('coverage',{}); lines.append(f"| {name} | {r['status']} | {c.get('complete','—')} / {c.get('planned','—')} | {c.get('failed','—')} | {c.get('pending','—')} |")
     lines.extend(['','Only measured successful cases are summarized. An incomplete stage must not be represented as a complete scientific experiment.','Detection at 0.1% FPR is unresolved with 500 calibration hosts. Fast-mode ablation and sensitivity use the declared 13-condition subset.','See fast_config.json, dataset_manifest.json, coverage.csv and pipeline_status.json for the exact scope.'])

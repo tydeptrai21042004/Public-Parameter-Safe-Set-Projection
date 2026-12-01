@@ -10,7 +10,7 @@ from scipy.stats import kendalltau
 from watermark_pipeline.shared.metrics import psnr,ssim,mse,nc,ncc,ber,to_bits
 from .attacks import normal60,apply_normal,normalize,Condition
 from .workflows import operational24,Engine,Workflow
-from .proposal import Profile,Proposal,legacy_profile
+from .proposal import Profile,Proposal
 from .qim import QIM
 from .recent_baselines import CAMDQIM,HahnDM
 from .data import host_image,payloads,sha
@@ -23,7 +23,7 @@ NEW_BASELINES=['dc_dm','dc_stdm','camd_qim2024','hahn_dm2026']
 NULL_COMPATIBLE={'proposal_msscp','dm_qim','stdm_qim','dc_dm','dc_stdm','hahn_dm2026'}
 
 def profile_identity(p):
-    return {'indices':p.indices.tolist(),'delta':p.delta,'down':p.down.tolist(),'up':p.up.tolist(),'transport':p.metadata.get('transport'),'box_projection':p.metadata.get('box_projection',True)}
+    return {'indices':p.indices.tolist(),'delta':p.delta.tolist(),'down':p.down.tolist(),'up':p.up.tolist()}
 
 def stable(x): return hashlib.sha256(json.dumps(x,sort_keys=True,default=str).encode()).hexdigest()
 
@@ -339,27 +339,6 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=
         det=pd.DataFrame(results); dt=det[det.target_fpr==.01][['method','track','case','payload','threshold','target_resolvable']]
         merged=positives.merge(dt,on=['method','track','case','payload'],how='left'); merged['outcome_satisfied']=np.where(merged.outcome=='recover',merged.recovery,np.where(merged.target_resolvable==True,(merged.bit_accuracy>merged.threshold).astype(float),np.nan)); merged[['id','method','track','case','payload','outcome','outcome_satisfied']].to_csv(store.out/'outcome_results.csv',index=False)
 
-def ablations_v26(profile):
-    p=profile; d=p.delta; orig=legacy_profile(); same=legacy_profile(d,.085)
-    # Fixed geometry with selected bank, symmetry with same total guard width;
-    # synthesis reserve removal needs explicit per-carrier reserve from calibration.
-    g=np.full(4096,d*.415); sym=(p.down+p.up)/2
-    reserve=np.asarray(p.metadata.get('synthesis_reserve',np.zeros(4096))); no_reserve=Profile(p.indices,d,np.maximum(.05,p.down-reserve),np.maximum(.05,p.up-reserve),{})
-    return {'A01_legacy':Proposal(orig),'A02_point':Proposal(legacy_profile(d,0.0)),'A03_fixed':Proposal(same),'A04_symmetric':Proposal(Profile(p.indices,d,sym,sym,{})),'A06_selected_fixed':Proposal(Profile(p.indices,d,g,g,{})),'A07_no_reserve':Proposal(no_reserve),'proposal_msscp':Proposal(p)}
-
-
 def ablations(profile):
-    p=profile; d=p.delta; g=np.full(4096,d*p.metadata.get('guard_fraction',.415))
-    md={k:v for k,v in p.metadata.items() if k not in ('matched_50','calibration_candidates','additive_transport','v26_reference')}
-    # Same fixed bank/period for direct isolation of preimage and box projection.
-    variants={'A01_legacy':Proposal(legacy_profile()),
-            'A02_point':Proposal(Profile(p.indices,d,np.full(4096,d/2),np.full(4096,d/2),{})),
-            'A03_static_selected':Proposal(Profile(p.indices,d,p.down,p.up,{})),
-            'A04_preimage_no_box':Proposal(Profile(p.indices,d,p.down,p.up,{**md,'box_projection':False})),
-            'A05_no_reserve':Proposal(Profile(p.indices,d,g,g,md)),
-            'proposal_msscp':Proposal(p)}
-    if not p.metadata.get('transport'): return ablations_v26(p)
-    if 'additive_transport' in p.metadata:
-        variants['A06_additive_preimage']=Proposal(Profile(p.indices,d,p.down,p.up,{**md,'transport':p.metadata['additive_transport']}))
-    if 'v26_reference' in p.metadata: variants['A07_v26']=Proposal(Profile(**p.metadata['v26_reference']))
-    return variants
+    names={'uniform_bank':'A01_uniform_bank','uniform_period':'A02_uniform_period','uniform_margin':'A03_uniform_margin','mean_risk':'A04_mean_risk','continuous_energy':'A05_continuous_energy'}
+    return {'proposal_msscp':Proposal(profile),**{names[k]:Proposal(Profile(**v)) for k,v in profile.metadata['ablation_profiles'].items()}}

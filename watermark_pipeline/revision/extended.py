@@ -1,9 +1,9 @@
-"""Focused V27 experiments: matched distortion, public-message security, and certificates."""
+"""Matched distortion experiments: matched distortion, public-message security, and certificates."""
 from pathlib import Path
 import json,time
 import numpy as np
 import pandas as pd
-from .proposal import Proposal, Profile, legacy_profile, balanced, coordinates
+from .proposal import Proposal, Profile, balanced, coordinates
 from .qim import QIM
 from .runner import Store, run, stable, methods
 from .data import host_image,payloads
@@ -14,7 +14,7 @@ from watermark_pipeline.shared.metrics import psnr, to_bits
 
 def matched(root,manifest,profile,out,seed,workers,max_hosts=None,case_limit=None):
     """Development-only tuning; native PSNR and actual matched quality reported.
-    Scope: the directly comparable public QIM mechanisms and both proposals.
+    Scope: the directly comparable public QIM mechanisms and the proposal.
     Recent side-information baselines remain in the main benchmark only.
     """
     out=Path(out); dev=stratified_hosts([r for r in manifest['hosts'] if r['split']=='development'],6)
@@ -22,11 +22,11 @@ def matched(root,manifest,profile,out,seed,workers,max_hosts=None,case_limit=Non
     if not ims: raise ValueError('No development images for matched calibration')
     configs=[]; completed=[]; start=time.monotonic()
     for db in (48,50):
-        p=profile if db==48 else Profile(**profile.metadata['matched_50'])
+        p=Profile(**profile.metadata[f'matched_{db}'])
         variants={'proposal_msscp':Proposal(p)}
-        # Tune historical proposal and QIM with the same dev hosts; record all
+        # Tune QIM with the same dev hosts; record all
         # tested operating points rather than selecting from the test set.
-        options={'A_legacy':[(d,Proposal(legacy_profile(d))) for d in (10.,12.,14.5,17.,20.,24.,28.)]}
+        options={}
         for mid,spread,alpha in [('dm_qim',False,1.),('stdm_qim',True,1.),('dc_dm',False,.75),('dc_stdm',True,.75)]:
             options[mid]=[(d,QIM(spread,d,alpha)) for d in (6.,8.,10.,12.,14.,16.,18.,20.,24.)]
         for mid, opts in options.items():
@@ -38,7 +38,7 @@ def matched(root,manifest,profile,out,seed,workers,max_hosts=None,case_limit=Non
                 configs.append(dict(target_psnr=db,method=mid,delta=delta,dev_psnr=fidelity,selected=False))
             _,delta,m,fidelity=min(vals,key=lambda x:(x[0],x[1])); variants[mid]=m
             configs[-len(opts)+[v[1] for v in vals].index(delta)]['selected']=True
-        configs.append(dict(target_psnr=db,method='proposal_msscp',delta=p.delta,dev_psnr=p.metadata.get('validation',{}).get('psnr'),selected=True))
+        configs.append(dict(target_psnr=db,method='proposal_msscp',delta=float(np.median(p.delta)),period_min=float(p.delta.min()),period_max=float(p.delta.max()),dev_psnr=p.metadata.get('validation',{}).get('psnr'),selected=True))
         pd.DataFrame(configs).to_csv(out/'matched_calibration.csv',index=False)
         sub=out/f'matched_{db}'
         store=run(root,manifest,p,sub,list(variants),'all',seed,max_hosts,case_limit,variants,workers,SENSITIVITY_IDS)
@@ -74,7 +74,10 @@ def security(root,manifest,profile,out,seed,max_hosts=None):
             attacks.append(dict(method=mid,host=row['host'],payload=row['payload'],track=t,case=c,task='identification',threshold=threshold,score=float(sc[true]),wrong_score=float(others.max()),accepted=int(sc[true]>threshold),wrong_accepted=int(others.max()>threshold),identified=int(k==true and sc[k]>threshold and np.sum(sc==sc[k])==1)))
     pd.DataFrame(scores).to_csv(out/'security_negative_max.csv',index=False)
     hosts=stratified_hosts([r for r in manifest['hosts'] if r['split']=='test'],max_hosts or 8)
-    m=Proposal(profile); alternate=Proposal(legacy_profile(profile.delta)); planned=len(hosts)*5
+    m=Proposal(profile)
+    # Independent public assignment of the SAME method, no historical detector.
+    perm=np.random.default_rng(seed+97531).permutation(len(profile.indices))
+    alternate=Proposal(Profile(profile.indices[perm],profile.delta[perm],profile.down[perm],profile.up[perm],{})); planned=len(hosts)*5
     completed=0
     for h in hosts:
         if deadline_reached(): break
@@ -105,6 +108,6 @@ def math_validation(root,manifest,profile,out,seed):
     # Allocation certificate and held-out calibration measurements are retained
     # in the public profile; verify certificate consistency without asserting
     # optimality of the nonlinear image-domain problem.
-    cert=profile.metadata.get('allocation',{}); valid=bool(cert.get('feasible') and cert['lower']<=cert['upper']+1e-9 and cert['cost']<=cert['budget']+1e-8)
-    atomic_json(out/'math_certificate.json',{'allocation_certificate_valid':valid,'allocation':cert,'bound_violations':int(p.bound_violation.sum()),'scope':'finite additive surrogate and actual measured BER; conditional transport models'})
+    cert=profile.metadata.get('allocation'); valid=None if cert is None else bool(cert.get('feasible') and cert['lower']<=cert['upper']+1e-9 and cert['cost']<=cert['budget']+1e-8)
+    atomic_json(out/'math_certificate.json',{'allocation_certificate_valid':valid,'allocation':cert,'bound_violations':int(p.bound_violation.sum()),'scope':'finite additive pilot surrogate (when allocated); measured RGB energy and BER; no global integer optimality'})
     progress(out,'mathematics',len(p),len(p),0,time.monotonic(),final=True)

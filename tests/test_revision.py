@@ -5,8 +5,7 @@ import numpy as np
 from PIL import Image
 from watermark_pipeline.revision.attacks import normal60,apply_normal
 from watermark_pipeline.revision.workflows import operational24,Engine
-from watermark_pipeline.revision.proposal import project,Profile,Proposal,legacy_profile,balanced,calibrate
-from watermark_pipeline.canonical.coset import project_coordinates
+from watermark_pipeline.revision.proposal import project,Profile,Proposal,uniform_profile,balanced,calibrate
 from watermark_pipeline.revision.qim import QIM
 from watermark_pipeline.revision.detection import calibrate_threshold,evaluate
 from watermark_pipeline.revision.runner import Store
@@ -30,10 +29,13 @@ class RevisionTests(unittest.TestCase):
     def test_projection(self):
         rng=np.random.default_rng(123); z=rng.uniform(0,500,2000); b=rng.integers(0,2,len(z)); d=14.5
         for lo,hi in [(1.,7.),(7.,1.),(6.,6.),(7.25,7.25)]:
-            actual=project(z,b,d,lo,hi); expected=project_coordinates(z,b,delta=d,min_coordinate=0,lower_fraction=-.5+lo/d,upper_fraction=.5-hi/d).coordinates
+            actual=project(z,b,d,lo,hi)
+            k=b[:,None]+2*np.arange(25)[None,:]; lower=np.maximum(0,k*d-d/2+lo); upper=k*d+d/2-hi
+            candidates=np.clip(z[:,None],lower,upper); distances=np.where(upper>=lower,abs(candidates-z[:,None]),np.inf)
+            expected=candidates[np.arange(len(z)),distances.argmin(axis=1)]
             np.testing.assert_allclose(actual,expected)
     def test_embed_bound_and_reload(self):
-        wm=balanced(42); p=legacy_profile(); m=Proposal(p); y,target,syn,_=m.embed_details(self.img,wm)
+        wm=balanced(42); p=uniform_profile(); m=Proposal(p); y,target,syn,_=m.embed_details(self.img,wm)
         with TemporaryDirectory() as td:
             file=Path(td)/'p.json';p.save(file);m=Proposal(Profile.load(file)); np.testing.assert_array_equal(m.extract(y),wm)
         for c in normal60()[:3]:
