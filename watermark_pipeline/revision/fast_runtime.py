@@ -4,7 +4,7 @@ from pathlib import Path
 from collections import defaultdict
 
 FAST_METHODS=['proposal_msscp','dm_qim','stdm_qim','dc_dm','dc_stdm','hess_nha2023','qwt_qsvd_zhang2022_blind','camd_qim2024','hahn_dm2026']
-DETECTION_IDS={'clean','N02','N14','N37','R08','R11','R20'}
+DETECTION_IDS={'clean','N02','N14','N26','N37','N44','N56','R02','R05','R08','R11','R14','R17','R20','R23'}
 SENSITIVITY_IDS={'clean','N02','N05','N14','N26','N37','N44','R02','R05','R08','R11','R17','R20'}
 
 def atomic_json(path,obj):

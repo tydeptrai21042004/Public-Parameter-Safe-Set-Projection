@@ -22,6 +22,9 @@ SIDE=['camd_qim2024','guo2017_dwt_qr_fa','kumar2021','gaata2022_dwt_hess_fwa','d
 NEW_BASELINES=['dc_dm','dc_stdm','camd_qim2024','hahn_dm2026']
 NULL_COMPATIBLE={'proposal_msscp','dm_qim','stdm_qim','dc_dm','dc_stdm','hahn_dm2026'}
 
+def profile_identity(p):
+    return {'indices':p.indices.tolist(),'delta':p.delta,'down':p.down.tolist(),'up':p.up.tolist(),'transport':p.metadata.get('transport'),'box_projection':p.metadata.get('box_projection',True)}
+
 def stable(x): return hashlib.sha256(json.dumps(x,sort_keys=True,default=str).encode()).hexdigest()
 
 @lru_cache(maxsize=1)
@@ -132,11 +135,15 @@ def _evaluate_task(task):
     try: marked,key,target,syn,clipped,embms=embedding_cache(out,ek,embed); err=None
     except Exception as e: err=f'{type(e).__name__}: {e}'
     if err is None:
-        clean_psnr=psnr(host,marked); key_bytes=len(pickle.dumps(key)) if key is not None else 0
+        clean_psnr=psnr(host,marked); spectral_sse=None
+        if target is not None:
+            from .proposal import coordinates
+            spectral_sse=float(2*np.sum((target-coordinates(host,method.profile.indices))**2))
+        key_bytes=len(pickle.dumps(key)) if key is not None else 0
     truth=to_bits(wm); truth_hex=np.packbits(truth).tobytes().hex()
     rows=[]
     for t,c,cid in pending:
-        row={'id':cid,'config_id':config_id,'method':mid,'access':access(mid),'dataset':h['dataset'],'host':h['id'],'payload':wid,'track':t,'case':c.id,'family':c.family,'condition':repr(c),'seed':seed,'profile_id':method_profile,'outcome':getattr(c,'outcome','recover'),'calibration_seen':c.id in profile.metadata.get('calibration_workflows',[]),'status':'failed'}
+        row={'id':cid,'config_id':config_id,'method':mid,'access':access(mid),'dataset':h['dataset'],'host':h['id'],'payload':wid,'track':t,'case':c.id,'family':c.family,'condition':repr(c),'seed':seed,'profile_id':method_profile,'outcome':getattr(c,'outcome','recover'),'calibration_seen':c.id in profile.metadata.get('calibration_conditions',profile.metadata.get('calibration_workflows',[])),'status':'failed'}
         try:
             if err: raise RuntimeError(err)
             def extract(img): return method.extract(img,key,host_rgb=host if access(mid).startswith('non_blind') else None)
@@ -156,21 +163,22 @@ def _evaluate_task(task):
             pred,diag,extms=last_stage if last_stage else measured(yn)
             b=ber(wm,pred); distortion=mse(host,yn); case_psnr=float("inf") if distortion==0 else float(10*math.log10(255.0**2/distortion)); row.update(status='complete',ber=b,nc=nc(wm,pred),ncc=ncc(wm,pred),bit_accuracy=1-b,exact_recovery=int(b==0),recovery=int(b<=.1),psnr=case_psnr,ssim=ssim(host,yn),mse=distortion,clean_psnr=clean_psnr,detector_key_pickle_bytes=key_bytes,embed_ms=embms,extract_ms=extms,trace=trace,prediction=np.packbits(to_bits(pred)).tobytes().hex(),truth=truth_hex,native_height=y.shape[0],native_width=y.shape[1])
             if target is not None:
-                row.update(diag,synthesis_clipped=clipped)
+                centres=np.rint(target/method.profile.delta)*method.profile.delta
+                row.update(diag,synthesis_clipped=clipped,clean_feasible=int(np.all((syn>centres-method.profile.delta/2-target)&(syn<centres+method.profile.delta/2-target))),target_psnr=method.profile.metadata.get('target_psnr'),distortion_feasible=int(clean_psnr>=method.profile.metadata.get('target_psnr',0)),ideal_spectral_sse=spectral_sse,actual_clean_rgb_sse=float(mse(host,marked)*host.size),synthesis_coordinate_sse=float(2*np.sum(syn**2)))
                 if b>row['ber_bound']+1e-12: raise AssertionError('Theoretical bound violated')
         except Exception as e: row.update(status='failed',error=f'{type(e).__name__}: {e}')
         rows.append(row)
     return rows
 
 def run(root,manifest,profile,out,ids,track='all',seed=42,max_hosts=None,case_limit=None,variants=None,workers=1,condition_ids=None):
-    store=Store(out); code=code_hash(); env_id=stable(environment()); profile_id=stable({'indices':profile.indices.tolist(),'delta':profile.delta,'down':profile.down.tolist(),'up':profile.up.tolist()}); config_id=stable([code,profile_id,seed,stable(manifest),environment()]); scope=store.out/'run_identity.json'; run_identity={'config_id':config_id,'code_sha256':code,'public_profile_sha256':profile_id,'seed':seed,'manifest_sha256':stable(manifest),'dataset_mode':manifest['mode'],'environment':environment()}
+    store=Store(out); code=code_hash(); env_id=stable(environment()); profile_id=stable(profile_identity(profile)); config_id=stable([code,profile_id,seed,stable(manifest),environment()]); scope=store.out/'run_identity.json'; run_identity={'config_id':config_id,'code_sha256':code,'public_profile_sha256':profile_id,'seed':seed,'manifest_sha256':stable(manifest),'dataset_mode':manifest['mode'],'environment':environment()}
     if scope.exists() and json.loads(scope.read_text())!=run_identity: raise RuntimeError('Run identity changed; use a new output directory to prevent mixing results')
     atomic_json(scope,run_identity); allmethods=variants or methods(ids,profile); cond=conditions(track)
     if condition_ids is not None: cond=[(t,c) for t,c in cond if c.id in condition_ids]
     if case_limit is not None: cond=cond[:case_limit]
     hosts=stratified_hosts([h for h in manifest['hosts'] if h['split']=='test'],max_hosts) if condition_ids is not None or os.getenv('MSSCP_FAST') else [h for h in manifest['hosts'] if h['split']=='test'][:max_hosts]
     tasks=[]; planned=[]; done=0
-    profiles={mid:stable([m.profile.indices.tolist(),m.profile.delta,m.profile.down.tolist(),m.profile.up.tolist()]) if isinstance(m,Proposal) else stable([mid,getattr(m,'delta',None)]) for mid,m in allmethods.items()}
+    profiles={mid:stable(profile_identity(m.profile)) if isinstance(m,Proposal) else stable([mid,getattr(m,'delta',None)]) for mid,m in allmethods.items()}
     for h in hosts:
         if sha(h['path'])!=h['sha256']: raise RuntimeError('Host changed: '+h['id'])
         for wid,wm in payloads(root,h['id'],seed):
@@ -206,14 +214,15 @@ def report(store,config_id=None):
         counts=frame.groupby(keys).status.agg(complete=lambda x:(x=='complete').sum(),failed=lambda x:(x=='failed').sum()).reset_index() if not frame.empty else pd.DataFrame(columns=keys+['complete','failed'])
         coverage=coverage.merge(counts,on=keys,how='left'); coverage[['complete','failed']]=coverage[['complete','failed']].fillna(0).astype(int); coverage['pending']=coverage.expected-coverage.complete-coverage.failed; coverage.to_csv(out/'coverage.csv',index=False)
     if frame.empty: return
-    frame.to_csv(out/'all_cases.csv',index=False)
-    frame[frame.status!='complete'].to_csv(out/'failures.csv',index=False)
-    for t in frame.track.unique(): frame[frame.track==t].to_csv(out/f'{t}_results.csv',index=False)
+    # The local SQLite store retains exact prediction bits and traces. CSVs
+    # contain scalar evidence only; avoid serializing the same bitstrings again.
+    frame.drop(columns=['prediction','truth','trace'],errors='ignore').to_csv(out/'all_cases.csv',index=False)
+    frame[frame.status!='complete'].drop(columns=['prediction','truth','trace'],errors='ignore').to_csv(out/'failures.csv',index=False)
     good=frame[frame.status=='complete'].copy()
     keys=['method','access','track'];
     if coverage.empty: coverage=frame.groupby(keys).status.agg(expected='size',complete=lambda x:(x=='complete').sum()).reset_index(); coverage.to_csv(out/'coverage.csv',index=False)
     if good.empty: return
-    metrics=[c for c in ['ber','nc','ncc','psnr','ssim','mse','clean_psnr','embed_ms','extract_ms','recovery','exact_recovery','ber_bound'] if c in good]
+    metrics=[c for c in ['ber','nc','ncc','psnr','ssim','mse','clean_psnr','embed_ms','extract_ms','recovery','exact_recovery','ber_bound','uniform_ber_bound','clean_feasible','distortion_feasible'] if c in good]
     summary=good.groupby(keys)[metrics].mean().reset_index().merge(coverage,on=keys); summary.to_csv(out/'summary.csv',index=False)
     # Match full host/payload/condition intersection across methods per access group.
     ranks=[]
@@ -276,12 +285,12 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=
     store=Store(out); positives=store.frame(); rows=[]; results=[]
     scope=store.out/'run_identity.json'
     if scope.exists():
-        expected=stable([code_hash(),stable({'indices':profile.indices.tolist(),'delta':profile.delta,'down':profile.down.tolist(),'up':profile.up.tolist()}),seed,stable(manifest),environment()])
+        expected=stable([code_hash(),stable(profile_identity(profile)),seed,stable(manifest),environment()])
         if json.loads(scope.read_text())['config_id']!=expected: raise RuntimeError('Detection scope differs from main benchmark; use matching run')
     public=[x for x in ids if x in NULL_COMPATIBLE]; excluded=[x for x in ids if x not in NULL_COMPATIBLE]
     cond=[(t,c) for t,c in conditions('all') if condition_ids is None or c.id in condition_ids][:case_limit]
     atomic_json(store.out/'detection_scope.json',{'included':public,'excluded':excluded,'conditions':[c.id for _,c in cond],'camd_qim2024':'Embedding-derived label map required; null protocol not implemented'})
-    code=code_hash(); profile_id=stable([profile.indices.tolist(),profile.delta,profile.down.tolist(),profile.up.tolist()]); env_id=stable(environment())
+    code=code_hash(); profile_id=stable(profile_identity(profile)); env_id=stable(environment())
     refs=dict(payloads(root,'bundled_reference',seed)); refs.update(random1=balanced(seed),random2=balanced(seed+1))
     (store.out/'negative_cache').mkdir(exist_ok=True)
     tasks=[(h,cond,str(out),seed,code,env_id,profile_id,refs) for h in manifest['hosts'] if h['split'] in {'negative_calibration','negative_test'}]
@@ -293,10 +302,10 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=
             if (done+failed)%(len(cond)*len(public)*10 or 1)==0: print(f'[detection] {done}/{total} complete; {failed} failed',flush=True)
             progress(store.out,'detection',total,done,failed,start)
             if time.monotonic()-last>=600:
-                pd.DataFrame(rows).to_csv(store.out/'negative_scores.csv',index=False); last=time.monotonic()
+                pd.DataFrame(rows).drop(columns=['prediction'],errors='ignore').to_csv(store.out/'negative_scores.csv',index=False); last=time.monotonic()
     finally:
         progress(store.out,'detection',total,done,failed,start,final=True)
-        pd.DataFrame(rows).to_csv(store.out/'negative_scores.csv',index=False)
+        pd.DataFrame(rows).drop(columns=['prediction'],errors='ignore').to_csv(store.out/'negative_scores.csv',index=False)
     neg=pd.DataFrame(rows)
     store.db.close()
     if positives.empty or neg.empty or 'score' not in neg: return
@@ -330,10 +339,27 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=
         det=pd.DataFrame(results); dt=det[det.target_fpr==.01][['method','track','case','payload','threshold','target_resolvable']]
         merged=positives.merge(dt,on=['method','track','case','payload'],how='left'); merged['outcome_satisfied']=np.where(merged.outcome=='recover',merged.recovery,np.where(merged.target_resolvable==True,(merged.bit_accuracy>merged.threshold).astype(float),np.nan)); merged[['id','method','track','case','payload','outcome','outcome_satisfied']].to_csv(store.out/'outcome_results.csv',index=False)
 
-def ablations(profile):
+def ablations_v26(profile):
     p=profile; d=p.delta; orig=legacy_profile(); same=legacy_profile(d,.085)
     # Fixed geometry with selected bank, symmetry with same total guard width;
     # synthesis reserve removal needs explicit per-carrier reserve from calibration.
     g=np.full(4096,d*.415); sym=(p.down+p.up)/2
     reserve=np.asarray(p.metadata.get('synthesis_reserve',np.zeros(4096))); no_reserve=Profile(p.indices,d,np.maximum(.05,p.down-reserve),np.maximum(.05,p.up-reserve),{})
     return {'A01_legacy':Proposal(orig),'A02_point':Proposal(legacy_profile(d,0.0)),'A03_fixed':Proposal(same),'A04_symmetric':Proposal(Profile(p.indices,d,sym,sym,{})),'A06_selected_fixed':Proposal(Profile(p.indices,d,g,g,{})),'A07_no_reserve':Proposal(no_reserve),'proposal_msscp':Proposal(p)}
+
+
+def ablations(profile):
+    p=profile; d=p.delta; g=np.full(4096,d*p.metadata.get('guard_fraction',.415))
+    md={k:v for k,v in p.metadata.items() if k not in ('matched_50','calibration_candidates','additive_transport','v26_reference')}
+    # Same fixed bank/period for direct isolation of preimage and box projection.
+    variants={'A01_legacy':Proposal(legacy_profile()),
+            'A02_point':Proposal(Profile(p.indices,d,np.full(4096,d/2),np.full(4096,d/2),{})),
+            'A03_static_selected':Proposal(Profile(p.indices,d,p.down,p.up,{})),
+            'A04_preimage_no_box':Proposal(Profile(p.indices,d,p.down,p.up,{**md,'box_projection':False})),
+            'A05_no_reserve':Proposal(Profile(p.indices,d,g,g,md)),
+            'proposal_msscp':Proposal(p)}
+    if not p.metadata.get('transport'): return ablations_v26(p)
+    if 'additive_transport' in p.metadata:
+        variants['A06_additive_preimage']=Proposal(Profile(p.indices,d,p.down,p.up,{**md,'transport':p.metadata['additive_transport']}))
+    if 'v26_reference' in p.metadata: variants['A07_v26']=Proposal(Profile(**p.metadata['v26_reference']))
+    return variants

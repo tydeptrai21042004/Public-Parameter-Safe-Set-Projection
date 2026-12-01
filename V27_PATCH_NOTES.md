@@ -1,0 +1,9 @@
+# V27 changed-files patch
+
+Extract this archive into the existing repository root and overwrite the matching paths. No file deletion is required. The original dataset assets, baseline implementations, attack definitions and log-polar analysis/synthesis kernel remain unchanged. Do not upload cached Python bytecode, result archives, or temporary data.
+
+The active method changes the embedding operator, not the receiver. It uses finite robust-preimage risk optimization, a constrained public carrier allocation, deterministic RGB cell-sum feasibility projections, and a realized-margin BER certificate. V26 and the original method are comparators only. `README.md` describes the exact experiment and mathematical assumptions.
+
+Local verification performed during development: 30 unit tests passed (24 original plus six V27 tests); the final small calibration/integration pilot used three bundled development images, one candidate period (20), both guard fractions, twelve normal settings and one workflow. It selected guard fraction 0.25. Validation PSNR 48.28385 dB, zero clean BER, balanced attacked BER 0.19761; an additional pepper-image check achieved 47.68085 dB, zero clean BER, zero clipping events. Eight short integration cases completed. The small pilot does not prove performance superiority. In particular, its held-out affine bin-centre RMSE (26.55) exceeded the additive counterpart (21.70), and the separate pepper image fell short of 48 dB. These are development diagnostics, not publication results.
+
+The full 20-development/32-test/1000-negative-host benchmark has not been run here. Full completion within the 11-hour deadline and compact archive size have not been measured. The method's novelty must be checked against relevant prior art; the code implements a finite surrogate optimizer and conditional certificates, not globally optimal nonlinear RGB embedding.

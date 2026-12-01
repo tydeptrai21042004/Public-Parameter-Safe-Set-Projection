@@ -19,25 +19,12 @@ def launch(cmd, deadline, env):
 
 
 def package(out,deadline):
-    dest=out.with_suffix('.zip'); temp=dest.with_suffix('.part.zip')
-    # Result CSV/DB and run metadata are mandatory; embedding/negative caches are
-    # optional accelerators. Store them last, only while the time reserve permits.
-    # Flush committed WAL records after a forced stop before archiving the DB.
-    for db in out.rglob('cases.sqlite'):
-        conn=sqlite3.connect(db,timeout=2)
-        try: conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        finally: conn.close()
-    files=[p for p in out.rglob('*') if p.is_file() and not p.name.endswith(('.tmp','.part','.tmp.sqlite','-shm','-wal'))]
-    files.sort(key=lambda p:(any(x in p.relative_to(out).parts for x in ('embeddings','negative_cache','checkpoints')),str(p)))
-    skipped=0
-    with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True) as z:
-        for p in files:
-            if time.time()>=deadline-20:
-                skipped+=1; continue
-            z.write(p,str(p.relative_to(out.parent)))
-        z.writestr(out.name+'/archive_status.json',json.dumps({'skipped_files_due_to_deadline':skipped},indent=2))
-    temp.replace(dest); print('ZIP:',dest,flush=True)
-    return dest
+    """Publication-only archive; no caches, databases or redundant bit strings.
+    Exact case-level scalar records, conditions, profile and provenance remain.
+    The local SQLite database is retained for resume and bit-level auditing.
+    """
+    from watermark_pipeline.revision.compact import package_results
+    return package_results(out,deadline)
 
 
 def orchestrate(args):
@@ -47,8 +34,8 @@ def orchestrate(args):
     root=Path(__file__).resolve().parents[1]; script=root/'scripts/run_revision.py'
     out=Path(args.output).resolve(); data=Path(args.data_dir).resolve()
     # Isolate changed protocol from V25 outputs and from other execution modes.
-    if args.output=='revision_results': out=out.with_name('revision_results_'+args.mode+'_v26')
-    if args.data_dir=='revision_data': data=data.with_name('revision_data_'+args.mode+'_v26')
+    if args.output=='revision_results': out=out.with_name('revision_results_'+args.mode+'_v27')
+    if args.data_dir=='revision_data': data=data.with_name('revision_data_'+args.mode+'_v27')
     out.mkdir(parents=True,exist_ok=True)
     fast=args.mode=='fast'; smoke=args.mode=='smoke'; workers=worker_count(args.workers or 'auto')
     methods=FAST_METHODS if not smoke else ['proposal_msscp','dm_qim']
@@ -59,7 +46,7 @@ def orchestrate(args):
     download=fast or args.download
     env={**os.environ,'MSSCP_FAST':'1','MSSCP_NUM_THREADS':'1','PYTHONUNBUFFERED':'1','MPLBACKEND':'Agg'}
     base=[sys.executable,str(script),'--mode','full','--data-dir',str(data),'--output',str(out),'--seed',str(args.seed),'--workers',str(workers),'--dev-per-source',str(dev),'--test-per-source',str(test),'--negative-hosts',str(negatives),'--quantile',str(args.quantile),'--weight',str(args.weight),'--resume']
-    config={'version':'26','mode':args.mode,'seed':args.seed,'workers':workers,'dev_per_source':dev,'test_per_source':test,'negative_hosts':negatives,'methods':methods,'normal_conditions':60,'operational_conditions':24,'diagnostic_host_limit':12 if fast else hosts,'ablation_host_limit':8 if fast else hosts,'sensitivity_dev_limit':12 if fast else hosts,'sensitivity_conditions':sorted(SENSITIVITY_IDS),'detection_conditions':sorted(DETECTION_IDS),'download':download,'quantile':args.quantile,'weight':args.weight}
+    config={'version':'27','mode':args.mode,'seed':args.seed,'workers':workers,'dev_per_source':dev,'test_per_source':test,'negative_hosts':negatives,'methods':methods,'normal_conditions':60,'operational_conditions':24,'diagnostic_host_limit':12 if fast else hosts,'ablation_host_limit':8 if fast else hosts,'sensitivity_dev_limit':12 if fast else hosts,'sensitivity_conditions':sorted(SENSITIVITY_IDS),'detection_conditions':sorted(DETECTION_IDS),'matched_targets':[48,50],'matched_host_limit':12 if fast else hosts,'security_host_limit':8 if fast else hosts,'download':download,'quantile':args.quantile,'weight':args.weight}
     cfg=out/'fast_config.json'
     if cfg.exists():
         old=json.loads(cfg.read_text()); old.pop('workers',None); compare={k:v for k,v in config.items() if k!='workers'}
@@ -74,15 +61,18 @@ def orchestrate(args):
             from collections import Counter
             counts=Counter((r['dataset'],r['split']) for r in mf['hosts']); expected={('bundled','test'):12,('div2k','test'):10,('coco','test'):10,('div2k','development'):10,('coco','development'):10,('coco','negative_calibration'):500,('coco','negative_test'):500}
             if mf['mode']!='expanded' or counts!=expected: raise SystemExit('Existing manifest does not match fast protocol; choose fresh --data-dir.')
-    if not (out/'public_profile.json').exists(): add('calibrate',.7,[])
+    if not (out/'public_profile.json').exists(): add('calibrate',2.4,[])
     common=['--methods',*methods]+(['--max-hosts',str(hosts)] if hosts else [])
     short=['--case-limit','2'] if smoke else (['--case-limit','5'] if not fast else [])
     add('normal',2.5,common+short)
     add('operational',2.5,common+short)
     add('diagnostics',.5,['--methods',*methods,'--max-hosts',str(12 if fast else hosts)]+short)
-    add('detection',2.,['--methods',*methods,'--condition-ids',*sorted(DETECTION_IDS)]+short)
+    add('detection',2.8,['--methods',*methods,'--condition-ids',*sorted(DETECTION_IDS)]+short)
     add('ablation',.65,['--max-hosts',str(8 if fast else hosts),'--condition-ids',*sorted(SENSITIVITY_IDS)]+short)
     add('hyperparameters',.85,['--sensitivity-dev-limit',str(12 if fast else hosts),'--condition-ids',*sorted(SENSITIVITY_IDS)]+short)
+    add('matched',1.6,['--max-hosts',str(12 if fast else hosts)]+short)
+    add('security',.35,['--max-hosts',str(8 if fast else hosts)])
+    add('mathematics',.15,[])
     add('baseline-validation',.25,['--methods',*[m for m in methods if m!='proposal_msscp'],'--max-hosts','1' if smoke else '2'])
     status={'mode':args.mode,'budget_hours':args.time_budget_hours,'stages':{},'status':'running'}; atomic_json(out/'pipeline_status.json',status)
     prerequisite=True
@@ -96,7 +86,7 @@ def orchestrate(args):
         if prog.exists():
             record['coverage']=json.loads(prog.read_text())
             if record['coverage']['status']!='complete': state='incomplete'
-        if name in ('normal','operational','diagnostics','detection','ablation','hyperparameters') and state=='finished' and not prog.exists(): state='incomplete'
+        if name in ('normal','operational','diagnostics','detection','ablation','hyperparameters','matched','security','mathematics') and state=='finished' and not prog.exists(): state='incomplete'
         if name=='baseline-validation' and state=='finished':
             f=out/'baseline_validation.csv'; records=list(csv.DictReader(f.open())) if f.exists() else []
             if not records or any(r['status']!='complete' for r in records): state='incomplete'
@@ -114,11 +104,14 @@ def orchestrate(args):
     with (out/'runtime_profile.csv').open('w',newline='') as f:
         columns=['stage','status','budget_seconds','planned','complete','failed','pending','elapsed_seconds','eta_seconds']; writer=csv.DictWriter(f,fieldnames=columns,extrasaction='ignore'); writer.writeheader()
         for name,r in status['stages'].items(): writer.writerow({'stage':name,'status':r['status'],'budget_seconds':r.get('budget_seconds'),**{k:v for k,v in r.get('coverage',{}).items() if k!='status'}})
-    lines=['# V26 execution report','',f"Mode: {args.mode}; pipeline status: **{status['status']}**.",f"Compute and reporting elapsed: {status['elapsed_seconds']/3600:.3f} hours.",'','| Stage | Status | Complete / planned | Failed | Pending |','|---|---|---:|---:|---:|']
+    lines=['# V27 execution report','',f"Mode: {args.mode}; pipeline status: **{status['status']}**.",f"Compute and reporting elapsed: {status['elapsed_seconds']/3600:.3f} hours.",'','| Stage | Status | Complete / planned | Failed | Pending |','|---|---|---:|---:|---:|']
     for name,r in status['stages'].items():
         c=r.get('coverage',{}); lines.append(f"| {name} | {r['status']} | {c.get('complete','—')} / {c.get('planned','—')} | {c.get('failed','—')} | {c.get('pending','—')} |")
     lines.extend(['','Only measured successful cases are summarized. An incomplete stage must not be represented as a complete scientific experiment.','Detection at 0.1% FPR is unresolved with 500 calibration hosts. Fast-mode ablation and sensitivity use the declared 13-condition subset.','See fast_config.json, dataset_manifest.json, coverage.csv and pipeline_status.json for the exact scope.'])
     (out/'final_report.md').write_text('\n'.join(lines)+'\n')
-    if args.export_zip or fast: package(out,deadline)
+    if args.export_zip or fast:
+        archive,omitted=package(out,deadline)
+        if omitted:
+            status['status']='incomplete'; status['archive_omissions']=omitted; atomic_json(out/'pipeline_status.json',status)
     print('PIPELINE STATUS:',status['status'],flush=True)
     return 0 if status['status']=='complete' else 2

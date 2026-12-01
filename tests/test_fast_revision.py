@@ -14,7 +14,7 @@ class FastRevisionTests(unittest.TestCase):
     def test_protocol(self):
         self.assertEqual(len(FAST_METHODS),9)
         self.assertEqual(len(conditions('all')),85)
-        self.assertEqual(len([c for _,c in conditions('all') if c.id in DETECTION_IDS]),7)
+        self.assertEqual(len([c for _,c in conditions('all') if c.id in DETECTION_IDS]),15)
         self.assertEqual(len([c for _,c in conditions('all') if c.id in SENSITIVITY_IDS]),13)
         h=[{'dataset':d,'id':str(i)} for i,d in enumerate(['a','a','b','b','c','c'])]
         self.assertEqual({x['dataset'] for x in stratified_hosts(h,3)},{'a','b','c'})
