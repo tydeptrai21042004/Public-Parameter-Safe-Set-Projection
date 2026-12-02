@@ -23,7 +23,7 @@ NEW_BASELINES=['dc_dm','dc_stdm','camd_qim2024','hahn_dm2026']
 NULL_COMPATIBLE={'proposal_msscp','dm_qim','stdm_qim','dc_dm','dc_stdm','hahn_dm2026'}
 
 def profile_identity(p):
-    return {'indices':p.indices.tolist(),'delta':p.delta.tolist(),'down':p.down.tolist(),'up':p.up.tolist()}
+    return {'indices':p.indices.tolist(),'delta':p.delta.tolist(),'down':p.down.tolist(),'up':p.up.tolist(),'chart':p.metadata.get('chart','global'),'band_units':p.metadata.get('band_units'),'budget_optimal':p.metadata.get('budget_optimal',False),'budget_fraction':p.metadata.get('budget_fraction'),'target_psnr':p.metadata.get('target_psnr')}
 
 def stable(x): return hashlib.sha256(json.dumps(x,sort_keys=True,default=str).encode()).hexdigest()
 
@@ -122,23 +122,26 @@ def _init_worker(profile,ids,variants):
         cv2.setNumThreads(1)
     except ImportError: pass
     _WORKER.update(profile=profile,methods=variants or methods(ids,profile),engine=Engine())
+    if any(isinstance(m,Proposal) for m in _WORKER['methods'].values()):
+        from .proposal import integer_realization
+        integer_realization(np.zeros((1,1,3),np.uint8),np.zeros((1,1),np.float64))
     Finalize(_WORKER['engine'],_WORKER['engine'].__exit__,args=(None,None,None),exitpriority=10)
 
 def _evaluate_task(task):
     h,wid,wm,mid,method_profile,ek,pending,out,config_id,seed=task
     profile=_WORKER['profile']; method=_WORKER['methods'][mid]; engine=_WORKER['engine']; host=host_image(h['path'])
     def embed():
-        start=time.perf_counter(); target=syn=None; clipped=None
-        if isinstance(method,Proposal): marked,target,syn,clipped=method.embed_details(host,wm); key=None
+        start=time.perf_counter(); target=syn=clipped=energy=None
+        if isinstance(method,Proposal): marked,target,clipped,energy=method._embed(host,wm); key=None
         else: marked,key=method.embed(host,wm)
-        return marked,key,target,syn,clipped,(time.perf_counter()-start)*1000
-    try: marked,key,target,syn,clipped,embms=embedding_cache(out,ek,embed); err=None
+        elapsed=(time.perf_counter()-start)*1000
+        cert_start=time.perf_counter()
+        if target is not None: syn=method.observe(marked)-target
+        return marked,key,target,syn,clipped,elapsed,energy,(time.perf_counter()-cert_start)*1000
+    try: marked,key,target,syn,clipped,embms,spectral_sse,cert_ms=embedding_cache(out,ek,embed); err=None
     except Exception as e: err=f'{type(e).__name__}: {e}'
     if err is None:
-        clean_psnr=psnr(host,marked); spectral_sse=None
-        if target is not None:
-            from .proposal import spectrum, spectral_energy
-            spectral_sse=spectral_energy(spectrum(host),method.profile.indices,target)
+        clean_psnr=psnr(host,marked)
         key_bytes=len(pickle.dumps(key)) if key is not None else 0
     truth=to_bits(wm); truth_hex=np.packbits(truth).tobytes().hex()
     rows=[]
@@ -163,8 +166,11 @@ def _evaluate_task(task):
             pred,diag,extms=last_stage if last_stage else measured(yn)
             b=ber(wm,pred); distortion=mse(host,yn); case_psnr=float("inf") if distortion==0 else float(10*math.log10(255.0**2/distortion)); row.update(status='complete',ber=b,nc=nc(wm,pred),ncc=ncc(wm,pred),bit_accuracy=1-b,exact_recovery=int(b==0),recovery=int(b<=.1),psnr=case_psnr,ssim=ssim(host,yn),mse=distortion,clean_psnr=clean_psnr,detector_key_pickle_bytes=key_bytes,embed_ms=embms,extract_ms=extms,trace=trace,prediction=np.packbits(to_bits(pred)).tobytes().hex(),truth=truth_hex,native_height=y.shape[0],native_width=y.shape[1])
             if target is not None:
-                centres=np.rint(target/method.profile.delta)*method.profile.delta
-                row.update(diag,synthesis_clipped=clipped,clean_feasible=int(np.all((syn>centres-method.profile.delta/2-target)&(syn<centres+method.profile.delta/2-target))),target_psnr=method.profile.metadata.get('target_psnr'),distortion_feasible=int(clean_psnr>=method.profile.metadata.get('target_psnr',0)),ideal_spectral_sse=spectral_sse,actual_clean_rgb_sse=float(mse(host,marked)*host.size),synthesis_coordinate_sse=float(2*np.sum(syn**2)))
+                centres=np.floor(target/method.profile.delta+.5)*method.profile.delta
+                from .optimization import energy_budget
+                md=method.profile.metadata
+                continuous_budget=energy_budget(md['target_psnr'])*md['budget_fraction'] if md.get('budget_optimal') else None
+                row.update(diag,certification_ms=cert_ms,continuous_budget=continuous_budget,continuous_feasible=None if continuous_budget is None else int(spectral_sse<=continuous_budget+1e-6),synthesis_clipped=clipped,clean_feasible=int(np.array_equal(method.decode_coordinates(target+syn),wm)),target_psnr=method.profile.metadata.get('target_psnr'),distortion_feasible=int(clean_psnr>=method.profile.metadata.get('target_psnr',0)),ideal_spectral_sse=spectral_sse,actual_clean_rgb_sse=float(mse(host,marked)*host.size),synthesis_coordinate_sse=float(2*np.sum(syn**2)))
                 if b>row['ber_bound']+1e-12: raise AssertionError('Theoretical bound violated')
         except Exception as e: row.update(status='failed',error=f'{type(e).__name__}: {e}')
         rows.append(row)
@@ -178,7 +184,7 @@ def run(root,manifest,profile,out,ids,track='all',seed=42,max_hosts=None,case_li
     if case_limit is not None: cond=cond[:case_limit]
     hosts=stratified_hosts([h for h in manifest['hosts'] if h['split']=='test'],max_hosts) if condition_ids is not None or os.getenv('MSSCP_FAST') else [h for h in manifest['hosts'] if h['split']=='test'][:max_hosts]
     tasks=[]; planned=[]; done=0
-    profiles={mid:stable(profile_identity(m.profile)) if isinstance(m,Proposal) else stable([mid,getattr(m,'delta',None)]) for mid,m in allmethods.items()}
+    profiles={mid:stable(profile_identity(m.profile)) if isinstance(m,Proposal) else stable([mid,getattr(m,'delta',None),getattr(m,'alpha',None)]) for mid,m in allmethods.items()}
     for h in hosts:
         if sha(h['path'])!=h['sha256']: raise RuntimeError('Host changed: '+h['id'])
         for wid,wm in payloads(root,h['id'],seed):
@@ -343,5 +349,5 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=
         merged=positives.merge(dt,on=['method','track','case','payload'],how='left'); merged['outcome_satisfied']=np.where(merged.outcome=='recover',merged.recovery,np.where(merged.target_resolvable==True,(merged.bit_accuracy>merged.threshold).astype(float),np.nan)); merged[['id','method','track','case','payload','outcome','outcome_satisfied']].to_csv(store.out/'outcome_results.csv',index=False)
 
 def ablations(profile):
-    names={'uniform_bank':'A01_uniform_bank','uniform_period':'A02_uniform_period','uniform_margin':'A03_uniform_margin','mean_risk':'A04_mean_risk','continuous_energy':'A05_continuous_energy'}
+    names={'global_fixed':'A01_global_fixed','band_fixed':'A02_band_fixed','global_budget':'A03_global_budget'}
     return {'proposal_msscp':Proposal(profile),**{names[k]:Proposal(Profile(**v)) for k,v in profile.metadata['ablation_profiles'].items()}}

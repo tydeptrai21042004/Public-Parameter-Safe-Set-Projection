@@ -3,13 +3,15 @@ from pathlib import Path
 import json,time
 import numpy as np
 import pandas as pd
-from .proposal import Proposal, Profile, balanced, coordinates
+from .proposal import Proposal, Profile, balanced
 from .qim import QIM
 from .runner import Store, run, stable, methods
 from .data import host_image,payloads
 from .fast_runtime import stratified_hosts, atomic_json, progress, deadline_reached, SENSITIVITY_IDS
 from .detection import calibrate_threshold
-from watermark_pipeline.shared.metrics import psnr, to_bits
+from watermark_pipeline.shared.metrics import psnr, to_bits, ber
+from .attacks import normal60, apply_normal
+from .workflows import Engine, operational24
 
 
 def matched(root,manifest,profile,out,seed,workers,max_hosts=None,case_limit=None):
@@ -27,17 +29,30 @@ def matched(root,manifest,profile,out,seed,workers,max_hosts=None,case_limit=Non
         # Tune QIM with the same dev hosts; record all
         # tested operating points rather than selecting from the test set.
         options={}
-        for mid,spread,alpha in [('dm_qim',False,1.),('stdm_qim',True,1.),('dc_dm',False,.75),('dc_stdm',True,.75)]:
-            options[mid]=[(d,QIM(spread,d,alpha)) for d in (6.,8.,10.,12.,14.,16.,18.,20.,24.)]
-        for mid, opts in options.items():
-            vals=[]
-            for delta,m in opts:
-                if deadline_reached(): raise TimeoutError('Matched calibration deadline')
-                fidelity=float(np.mean([psnr(x,m.embed(x,w)[0]) for x,w in ims]))
-                vals.append((abs(fidelity-db),delta,m,fidelity))
-                configs.append(dict(target_psnr=db,method=mid,delta=delta,dev_psnr=fidelity,selected=False))
-            _,delta,m,fidelity=min(vals,key=lambda x:(x[0],x[1])); variants[mid]=m
-            configs[-len(opts)+[v[1] for v in vals].index(delta)]['selected']=True
+        for mid,spread,compensated in [('dm_qim',False,False),('stdm_qim',True,False),('dc_dm',False,True),('dc_stdm',True,True)]:
+            options[mid]=[QIM(spread,d,alpha) for alpha in ((.6,.75,.9) if compensated else (1.,)) for d in (6.,8.,10.,12.,14.,16.,18.,20.,24.,28.,32.,40.)]
+        # First screen fidelity. Then compare attack risk among the nearest
+        # operating points; no test host contributes to parameter selection.
+        with Engine() as engine:
+            normals=[c for c in normal60() if c.id in {'N02','N14','N26'}]
+            flows=[c for c in operational24() if c.id in {'R02','R08','R17'}]
+            for mid, opts in options.items():
+                vals=[]
+                for m in opts:
+                    if deadline_reached(): raise TimeoutError('Matched calibration deadline')
+                    fidelity=float(np.mean([psnr(x,m.embed(x,w)[0]) for x,w in ims]))
+                    record=dict(target_psnr=db,method=mid,delta=m.delta,alpha=m.alpha,dev_psnr=fidelity,selected=False)
+                    configs.append(record); vals.append((abs(fidelity-db),m,record))
+                nearest=min(v[0] for v in vals)
+                shortlist=[v for v in vals if v[0]<=max(.35,nearest+1e-9)]
+                for gap,m,r in shortlist:
+                    if deadline_reached(): raise TimeoutError('Matched calibration deadline')
+                    errors=[]; clean=[]
+                    for j,(x,w) in enumerate(ims):
+                        y,key=m.embed(x,w); clean.append(ber(w,m.extract(y,key)))
+                        errors.append([np.mean([ber(w,m.extract(apply_normal(y,c,seed+j),key)) for c in normals]),np.mean([ber(w,m.extract(engine.apply(y,c)[0],key)) for c in flows])])
+                    r.update(dev_clean_ber=float(np.mean(clean)),dev_balanced_ber=float(np.mean(errors)))
+                _,m,r=min(shortlist,key=lambda v:(v[2]['dev_clean_ber']>.001,v[2]['dev_balanced_ber'],v[0])); variants[mid]=m; r['selected']=True
         configs.append(dict(target_psnr=db,method='proposal_msscp',delta=float(np.median(p.delta)),period_min=float(p.delta.min()),period_max=float(p.delta.max()),dev_psnr=p.metadata.get('validation',{}).get('psnr'),selected=True))
         pd.DataFrame(configs).to_csv(out/'matched_calibration.csv',index=False)
         sub=out/f'matched_{db}'
@@ -80,7 +95,7 @@ def security(root,manifest,profile,out,seed,max_hosts=None):
     m=Proposal(profile)
     # Independent public assignment of the SAME method, no historical detector.
     perm=np.random.default_rng(seed+97531).permutation(len(profile.indices))
-    alternate=Proposal(Profile(profile.indices[perm],profile.delta[perm],profile.down[perm],profile.up[perm],{})); planned=len(hosts)*5
+    alternate=Proposal(Profile(profile.indices[perm],profile.delta[perm],profile.down[perm],profile.up[perm],dict(profile.metadata))); planned=len(hosts)*5
     completed=0
     for h in hosts:
         if deadline_reached(): break
@@ -108,11 +123,8 @@ def math_validation(root,manifest,profile,out,seed):
     if p.empty: raise ValueError('No completed proposal cases')
     p['bound_violation']=(p.ber>p.ber_bound+1e-12).astype(int)
     p['bound_slack']=p.ber_bound-p.ber
-    p.groupby('track')[['ber','ber_bound','uniform_ber_bound','bound_slack','bound_violation','clean_feasible','distortion_feasible','ideal_spectral_sse','actual_clean_rgb_sse','synthesis_coordinate_sse']].agg(['mean','max','sum']).to_csv(out/'mathematical_validation.csv')
+    p.groupby('track')[['ber','ber_bound','uniform_ber_bound','bound_slack','bound_violation','clean_feasible','distortion_feasible','ideal_spectral_sse','actual_clean_rgb_sse','synthesis_coordinate_sse','continuous_feasible','realized_min_margin']].agg(['mean','max','sum']).to_csv(out/'mathematical_validation.csv')
     pd.DataFrame(profile.metadata.get('calibration_candidates',[])).to_json(out/'calibration_candidates.json',orient='records',indent=2)
-    # Allocation certificate and held-out calibration measurements are retained
-    # in the public profile; verify certificate consistency without asserting
-    # optimality of the nonlinear image-domain problem.
-    cert=profile.metadata.get('allocation'); valid=None if cert is None else bool(cert.get('feasible') and cert['lower']<=cert['upper']+1e-9 and cert['cost']<=cert['budget']+1e-8)
-    atomic_json(out/'math_certificate.json',{'allocation_certificate_valid':valid,'allocation':cert,'bound_violations':int(p.bound_violation.sum()),'scope':'finite additive pilot surrogate (when allocated); measured RGB energy and BER; no global integer optimality'})
+    clean=p[p.track=='clean']
+    atomic_json(out/'math_certificate.json',{'bound_violations':int(p.bound_violation.sum()),'clean_exact_fraction':float(clean.clean_feasible.mean()) if len(clean) else None,'rgb_feasible_fraction':float(clean.distortion_feasible.mean()) if len(clean) else None,'continuous_feasible_fraction':float(clean.continuous_feasible.mean()) if len(clean) else None,'scope':'exact weighted continuous margin frontier for fixed assignment and positive band scales; actual RGB budget independently audited; no global integer optimality'})
     progress(out,'mathematics',len(p),len(p),0,time.monotonic(),final=True)

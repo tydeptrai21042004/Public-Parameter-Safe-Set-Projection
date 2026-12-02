@@ -1,60 +1,19 @@
-# Base V28 release validation (historical, before reference normalization)
+# V29 change-set validation
 
-- 28 unit/integration tests passed (`unittest discover -s tests -v`), including all 60 normal attacks, 24 operational workflows, serial/parallel equivalence, resume and reduced detection.
-- Projection verified on 10,000 randomized heterogeneous cases against exhaustive nearest interval search.
-- Bounded per-pixel integer realization checked against exhaustive integer optima.
-- Parseval energy, clean round-trip, BER bounds and finite allocation bounds checked.
-- Reduced development calibration: two bundled images, two periods, one normal and one operational condition; profile serialization, matched profiles and all five ablations checked. The selected primary profile achieved 49.77 dB on the single validation image, below the 50.2 dB target. This is a functionality check, not a performance benchmark.
-- All retained baseline implementations, attack/workflow definitions, data preparation, detection and metrics are byte-for-byte unchanged.
-- Full expanded fast benchmark and 11-hour completion have not been independently verified for this release. No superiority claim is made.
+Base: f3d8760d8fa6f0ce652e01e8b3b2d2c79c460ca6. The two supplied V28 archives were byte-identical (SHA-256 a282bd9beaa15f43f347d9079ef2735a29d87f540e726ab537bed6f02078eb09).
 
-# Migration
+## Measured tests
 
-This archive is a complete clean replacement. Replace the tracked source tree (preserve `.git`), rather than overlaying these files. Use a new output directory. Existing matching dataset manifests may be reused. The following tracked paths were removed relative to the supplied source. If applying manually, delete them as well.
+- Python compilation passed for retained source, scripts and tests.
+- All 7 Fourier/mathematical tests passed, including 1000 randomized analytical versus bisection comparisons, exhaustive per-pixel integer tests, exact fused/reference output equality, bandwise gain invariance and clean extraction.
+- Reduced integration: calibration on 3 bundled development images, 2 candidate periods, one normal and one operational condition; profile roundtrip; 4/4 normal cases, 16/16 ablation cases, and math audit passed with zero observed BER-bound violations.
+- All 6 added-baseline tests and 5 dataset-download regression tests passed in the full-suite attempt. The full-suite attempt did not finish during the parallel/resume test; serial and parallel case execution completed in that test, but subsequent resume/detection was not confirmed. Do not claim full regression pass.
+- Frozen earlier pilot profile: three fit images (airplane, house, pepper); five separate bundled evaluation images (athens, butfly, manhatan, milkdrop, safari), balanced 4096-bit payload, 60 normal attacks and 24 operational conditions. Integrated V29 exactly reproduces the earlier BBSP aggregate BER and PSNR. Mean PSNR 50.637590 dB; min 50.370292 dB; clean BER 0; normal BER 0.281575; journey BER 0.269312; normal NC 0.719670; journey NC 0.732303. Local warmed mean embed 14.54 ms, extract 6.29 ms. These are development diagnostics, not independent full benchmark results. The released calibration refits on the manifest development images, rather than hard-coding the bundled fit units.
 
-- `REVISION_CHANGELOG.md`
-- `V27_PATCH_NOTES.md`
-- `scripts/run_multimedia_validation.py`
-- `scripts/run_proposal_ablation.py`
-- `scripts/run_proposal_multihost_validation.py`
-- `scripts/run_unified_pipeline.py`
-- `scripts/run_unified_resumable.py`
-- `scripts/sweep_proposal_safe_set.py`
-- `tests/test_v27.py`
-- `watermark_pipeline/adapters/__init__.py`
-- `watermark_pipeline/adapters/audio.py`
-- `watermark_pipeline/adapters/base.py`
-- `watermark_pipeline/adapters/binary.py`
-- `watermark_pipeline/adapters/image.py`
-- `watermark_pipeline/adapters/video.py`
-- `watermark_pipeline/baselines/benchmark.py`
-- `watermark_pipeline/canonical/__init__.py`
-- `watermark_pipeline/canonical/conformance.py`
-- `watermark_pipeline/canonical/coset.py`
-- `watermark_pipeline/canonical/profiles.py`
-- `watermark_pipeline/canonical/theorem.py`
-- `watermark_pipeline/evaluation/__init__.py`
-- `watermark_pipeline/evaluation/source_attacks/__init__.py`
-- `watermark_pipeline/evaluation/source_attacks/bridge.py`
-- `watermark_pipeline/journeys/__init__.py`
-- `watermark_pipeline/journeys/calibration.py`
-- `watermark_pipeline/journeys/grammar.py`
-- `watermark_pipeline/journeys/metrics.py`
-- `watermark_pipeline/journeys/realizations.py`
-- `watermark_pipeline/journeys/severity.py`
-- `watermark_pipeline/journeys/templates.py`
-- `watermark_pipeline/media.py`
-- `watermark_pipeline/merge.py`
-- `watermark_pipeline/multimedia_runner.py`
-- `watermark_pipeline/payloads.py`
-- `watermark_pipeline/proposal/__init__.py`
-- `watermark_pipeline/proposal/adapter.py`
-- `watermark_pipeline/proposal/msscp_lpfc.py`
-- `watermark_pipeline/proposal/research.py`
-- `watermark_pipeline/realworld/__init__.py`
-- `watermark_pipeline/realworld/channels.py`
-- `watermark_pipeline/realworld/output.py`
-- `watermark_pipeline/realworld/scenarios.py`
-- `watermark_pipeline/realworld/types.py`
-- `watermark_pipeline/registry.py`
-- `watermark_pipeline/runner.py`
+## Limitations
+
+The continuous margin optimization does not prove a hard RGB distortion constraint. Infeasible cases are audited; no silent exclusions. The matched baseline track now includes a finite compensation grid and attack-risk selection within the development PSNR tolerance. No original-paper reproduction is certified. The main benchmark configurations remain unchanged. No claim of superiority over every baseline, or novelty priority, is made.
+
+## Migration
+
+Overlay this change-set at the repository root, then run `python apply_v29_migration.py` to remove explicitly enumerated obsolete files. Do not delete `.git`, datasets or result archives. Commit the additions, modifications and deletions together. Start a new result directory. Retain the V28 commit and outputs for controlled historical comparisons outside the active source tree.

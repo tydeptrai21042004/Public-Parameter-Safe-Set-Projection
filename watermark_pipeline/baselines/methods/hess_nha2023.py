@@ -151,8 +151,8 @@ class HessNha2023Hessenberg:
         self.embed_channels = tuple(int(c) for c in (embed_channels if embed_channels is not None else (2,)))
         if self.block_size != 4:
             raise ValueError("Hess-Nha2023 baseline uses 4x4 blocks")
-        if self.wm_size != 64:
-            raise ValueError("This project adapter expects a 64x64 watermark")
+        if self.wm_size not in (32,64):
+            raise ValueError("This adapter expects a 32x32 or 64x64 watermark")
         if not self.embed_channels:
             raise ValueError("At least one embed channel must be selected")
         for ch in self.embed_channels:

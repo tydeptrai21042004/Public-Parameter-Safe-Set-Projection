@@ -4,7 +4,8 @@ import numpy as np
 from scipy.fft import irfft2
 from PIL import Image
 from watermark_pipeline.revision.proposal import (Proposal, Profile, balanced, uniform_profile, project, parity, spectrum, integer_realization, ROOT3, calibrate, reference_scale, normalized_coordinates, spectral_energy, _REFERENCE)
-from watermark_pipeline.revision.optimization import allocate
+from watermark_pipeline.revision.optimization import optimal_margin, energy_budget
+from watermark_pipeline.revision.proposal import _CARRIERS, _REFS, _REF_GROUP, _EDGES, _radius, fit_units, scales, _integer_realization_reference
 from watermark_pipeline.revision.attacks import normal60, apply_normal
 from watermark_pipeline.revision.workflows import Engine
 ROOT=Path(__file__).resolve().parents[1]
@@ -45,9 +46,39 @@ class FourierTests(unittest.TestCase):
         bad=p.indices.copy(); bad[0]=np.argwhere(_REFERENCE)[0]
         with self.assertRaisesRegex(ValueError,'overlaps public reference'):
             Profile(bad,p.delta,p.down,p.up,{})
-    def test_allocation_bounds(self):
-        rng=np.random.default_rng(1); n=rng.random((5,3)); o=rng.random((5,3)); c=rng.random((5,3)); budget=1.0
-        i,q,cert=allocate(n,o,c,budget,2); opt=min(max(n[list(a),list(b)].mean(),o[list(a),list(b)].mean()) for a in itertools.combinations(range(5),2) for b in itertools.product(range(3),repeat=2) if c[list(a),list(b)].sum()<=budget)
-        self.assertTrue(cert['feasible']); self.assertLessEqual(cert['lower'],opt+1e-12); self.assertGreaterEqual(cert['upper']+1e-12,opt); self.assertLessEqual(c[i,q].sum(),budget+1e-12)
+    def test_weighted_frontier(self):
+        rng=np.random.default_rng(1)
+        for _ in range(1000):
+            t=rng.uniform(-12,12,25); w=rng.uniform(.001,20,25); cap=8.
+            def en(g): return np.dot(w,np.maximum(g-t,0)**2)
+            budget=rng.uniform(0,en(cap)*1.2)
+            g,feasible=optimal_margin(t,w,budget,cap)
+            if not feasible:
+                self.assertGreater(en(1e-8),budget); continue
+            self.assertLessEqual(en(g),budget+1e-7)
+            lo,hi=1e-8,cap
+            for i in range(55):
+                mid=(lo+hi)/2
+                if en(mid)<=budget: lo=mid
+                else: hi=mid
+            self.assertAlmostEqual(g,lo,places=8)
+    def test_bandwise_invariance_and_budget(self):
+        fit=[np.array(Image.open(ROOT/f'data/host/{n}.bmp').convert('RGB')) for n in ['airplane','house','pepper']]
+        p=Profile(_CARRIERS,17.55078125,17.55078125/4,17.55078125/4,dict(chart='bandwise',band_units=fit_units(fit),budget_optimal=True,budget_fraction=.7,target_psnr=50.2))
+        m=Proposal(p); x=fit[2]; s=spectrum(x); v=s.copy(); gain=np.linspace(.2,2.,8); ix=tuple(p.indices.T)
+        v[ix]*=gain[np.searchsorted(_EDGES,_radius(p.indices))]; v[tuple(_REFS.T)]*=gain[_REF_GROUP]
+        np.testing.assert_allclose(abs(s[ix])/scales(s,p),abs(v[ix])/scales(v,p),rtol=1e-12,atol=1e-10)
+        wm=balanced(44); y,t,clipped,e=m._embed(x,wm)
+        self.assertLessEqual(e,.7*energy_budget(50.2)+1e-6)
+        self.assertLessEqual(np.sum((x.astype(float)-y)**2),energy_budget(50.2))
+        np.testing.assert_array_equal(m.extract(y),wm)
+        marked,target,syn,_=m.embed_details(x,wm); np.testing.assert_array_equal(y,marked)
+        for c in normal60()[:3]:
+            pred,diag=m.extract_diagnostic(apply_normal(y,c),target,syn)
+            self.assertLessEqual(np.mean(pred!=wm),diag['ber_bound']+1e-12)
+    def test_fused_synthesis_equality(self):
+        rng=np.random.default_rng(42); x=rng.integers(0,256,(128,128,3),dtype=np.uint8); v=rng.normal(0,150,(128,128))
+        a,b=_integer_realization_reference(x,v); c,d=integer_realization(x,v)
+        np.testing.assert_array_equal(a,c); self.assertEqual(b,d)
 
 if __name__=='__main__': unittest.main()

@@ -1,0 +1,12 @@
+"""Delete only explicitly superseded V28 source paths after overlaying V29."""
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent
+if not (ROOT/'pyproject.toml').is_file() or 'version = "29.0.0"' not in (ROOT/'pyproject.toml').read_text():
+    raise SystemExit('Overlay the V29 files at the repository root first.')
+PATHS = ['REVISION_CHANGELOG.md', 'V27_PATCH_NOTES.md', 'scripts/run_multimedia_validation.py', 'scripts/run_proposal_ablation.py', 'scripts/run_proposal_multihost_validation.py', 'scripts/run_unified_pipeline.py', 'scripts/run_unified_resumable.py', 'scripts/sweep_proposal_safe_set.py', 'tests/test_v27.py', 'watermark_pipeline/adapters/__init__.py', 'watermark_pipeline/adapters/audio.py', 'watermark_pipeline/adapters/base.py', 'watermark_pipeline/adapters/binary.py', 'watermark_pipeline/adapters/image.py', 'watermark_pipeline/adapters/video.py', 'watermark_pipeline/baselines/benchmark.py', 'watermark_pipeline/canonical/__init__.py', 'watermark_pipeline/canonical/conformance.py', 'watermark_pipeline/canonical/coset.py', 'watermark_pipeline/canonical/profiles.py', 'watermark_pipeline/canonical/theorem.py', 'watermark_pipeline/evaluation/__init__.py', 'watermark_pipeline/evaluation/source_attacks/__init__.py', 'watermark_pipeline/evaluation/source_attacks/bridge.py', 'watermark_pipeline/journeys/__init__.py', 'watermark_pipeline/journeys/calibration.py', 'watermark_pipeline/journeys/grammar.py', 'watermark_pipeline/journeys/metrics.py', 'watermark_pipeline/journeys/realizations.py', 'watermark_pipeline/journeys/severity.py', 'watermark_pipeline/journeys/templates.py', 'watermark_pipeline/media.py', 'watermark_pipeline/merge.py', 'watermark_pipeline/multimedia_runner.py', 'watermark_pipeline/payloads.py', 'watermark_pipeline/proposal/__init__.py', 'watermark_pipeline/proposal/adapter.py', 'watermark_pipeline/proposal/msscp_lpfc.py', 'watermark_pipeline/proposal/research.py', 'watermark_pipeline/realworld/__init__.py', 'watermark_pipeline/realworld/channels.py', 'watermark_pipeline/realworld/output.py', 'watermark_pipeline/realworld/scenarios.py', 'watermark_pipeline/realworld/types.py', 'watermark_pipeline/registry.py', 'watermark_pipeline/runner.py', 'V28_REFERENCE_NORMALIZATION.md']
+for rel in PATHS:
+    p=ROOT/rel
+    if p.is_file():
+        p.unlink()
+        print('Removed:',rel)
+print('Migration complete. Use a fresh V29 output directory.')

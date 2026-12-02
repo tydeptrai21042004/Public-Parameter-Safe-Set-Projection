@@ -75,9 +75,9 @@ def main():
         from watermark_pipeline.revision.runner import profile_identity
         p=profile; d=p.delta; variants={}
         for factor in (.8,.9,1.,1.1,1.2):
-            variants[f'A_period_scale_{factor}']=Proposal(Profile(p.indices,d*factor,p.down*factor,p.up*factor,{}))
-        for frac in (.25,.415):
-            variants[f'A_guard_fraction_{frac}']=Proposal(Profile(p.indices,d,d*frac,d*frac,{}))
+            variants[f'A_period_scale_{factor}']=Proposal(Profile(p.indices,d*factor,p.down*factor,p.up*factor,{**p.metadata}))
+        for reserve in (.6,.7,.8):
+            variants[f'A_budget_fraction_{reserve}']=Proposal(Profile(p.indices,d,p.down,p.up,{**p.metadata,'budget_fraction':reserve}))
         unique={}; seen=set()
         for name,m in variants.items():
             key=stable(profile_identity(m.profile))
