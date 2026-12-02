@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .payloads import PAYLOAD_BITS
+from .revision.proposal import L as PAYLOAD_BITS
 
 RECOVERY_BER_THRESHOLD = 0.10
 DETECTION_NULL_ACCURACY = 0.50

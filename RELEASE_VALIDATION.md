@@ -1,4 +1,4 @@
-# Release validation
+# Base V28 release validation (historical, before reference normalization)
 
 - 28 unit/integration tests passed (`unittest discover -s tests -v`), including all 60 normal attacks, 24 operational workflows, serial/parallel equivalence, resume and reduced detection.
 - Projection verified on 10,000 randomized heterogeneous cases against exhaustive nearest interval search.

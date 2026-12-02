@@ -39,6 +39,9 @@ def orchestrate(args):
     out.mkdir(parents=True,exist_ok=True)
     fast=args.mode=='fast'; smoke=args.mode=='smoke'; workers=worker_count(args.workers or 'auto')
     methods=FAST_METHODS if not smoke else ['proposal_msscp','dm_qim']
+    # Check all retained receiver-access labels before downloading/calibrating.
+    from watermark_pipeline.revision.runner import access
+    for method in FAST_METHODS: access(method)
     if args.methods not in (['primary'],['all']): raise SystemExit('Fast protocol fixes method selection; use --mode full for custom methods.')
     dev=10 if fast else 2; test=10 if fast else 2; negatives=1000 if fast else 8
     hosts=None if fast else (1 if smoke else 3)
@@ -78,12 +81,19 @@ def orchestrate(args):
     prerequisite=True
     for i,(name,weight,cmd) in enumerate(stages):
         remaining=max(0,compute_end-time.time()); stage_end=min(compute_end,time.time()+remaining*weight/sum(w for _,w,_ in stages[i:]))
-        if not prerequisite: state,rc='blocked',None
+        dependencies={
+            'detection': ('normal','operational'),
+            'security': ('normal','operational','detection'),
+            'mathematics': ('normal','operational'),
+        }.get(name,())
+        missing=[d for d in dependencies if status['stages'].get(d,{}).get('status')!='complete']
+        if not prerequisite or missing: state,rc='blocked',None
         else: state,rc=launch(cmd,stage_end,env)
         loc=out/('ablation' if name=='ablation' else 'hyperparameters' if name=='hyperparameters' else '')
         prog=loc/f'progress_{"all" if name=="hyperparameters" else name}.json'
         record={'process':state,'returncode':rc,'budget_seconds':max(0,stage_end-(compute_end-remaining))}
-        if prog.exists():
+        if missing: record['blocked_by']=missing
+        if prog.exists() and state!='blocked':
             record['coverage']=json.loads(prog.read_text())
             if record['coverage']['status']!='complete': state='incomplete'
         if name in ('normal','operational','diagnostics','detection','ablation','hyperparameters','matched','security','mathematics') and state=='finished' and not prog.exists(): state='incomplete'

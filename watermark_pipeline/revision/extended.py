@@ -56,6 +56,9 @@ def security(root,manifest,profile,out,seed,max_hosts=None):
     grouped by host, and identification uses only the declared reference bank.
     """
     out=Path(out); start=time.monotonic(); store=Store(out); frame=store.frame(); store.db.close()
+    required={'status','method','track','case','payload','prediction'}
+    if frame.empty or not required.issubset(frame.columns) or not (frame['status']=='complete').any():
+        raise RuntimeError('Security requires completed main benchmark cases; run normal and operational first')
     det_progress=json.loads((out/'progress_detection.json').read_text())
     if det_progress['status']!='complete': raise RuntimeError('Security thresholds require completed negative calibration/test')
     neg=pd.read_csv(out/'negative_scores.csv',usecols=['method','split','host','track','case','reference','score','status'])
@@ -99,6 +102,8 @@ def security(root,manifest,profile,out,seed,max_hosts=None):
 def math_validation(root,manifest,profile,out,seed):
     """Measured certificate audit; no synthetic claims of experimental success."""
     out=Path(out); store=Store(out); df=store.frame(); store.db.close()
+    if df.empty or not {'method','status'}.issubset(df.columns):
+        raise RuntimeError('Mathematical validation requires completed main benchmark cases; run normal and operational first')
     p=df[(df.method=='proposal_msscp')&(df.status=='complete')].copy()
     if p.empty: raise ValueError('No completed proposal cases')
     p['bound_violation']=(p.ber>p.ber_bound+1e-12).astype(int)

@@ -1,4 +1,4 @@
-"""One public journey-conditioned orthogonal Fourier safe-set watermark."""
+"""Reference-normalized Fourier safe-set projection with public parameters."""
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -11,6 +11,26 @@ from .fast_runtime import deadline_reached
 
 L=4096
 ROOT3=np.sqrt(3.)
+# Fixed disjoint low-frequency reference; 1800 is a coordinate unit, not a
+# learned threshold. Rescaling it and all periods/margins equally changes nothing.
+REFERENCE_UNIT=1800.
+REFERENCE_RADIUS=8
+_ry,_rx=np.meshgrid(np.arange(512),np.arange(257),indexing='ij')
+_REFERENCE=(_rx>0)&(np.minimum(_ry,512-_ry)**2+_rx**2<=REFERENCE_RADIUS**2)
+
+def reference_scale(s):
+    """RMS of untouched Fourier magnitudes in the public reference bank."""
+    a=float(np.sqrt(np.mean(np.abs(s[_REFERENCE])**2))/REFERENCE_UNIT)
+    # A zero reference has no projective chart; define a finite extension for
+    # degenerate negative inputs. Invariance is asserted only for a>0.
+    return a if a>0 else 1.
+
+def normalized_coordinates(s,indices):
+    return np.abs(s[tuple(np.asarray(indices).T)])/reference_scale(s)
+
+def spectral_energy(s,indices,target):
+    """Exact continuous Parseval cost before integer RGB realization."""
+    return float(2*reference_scale(s)**2*np.sum((target-normalized_coordinates(s,indices))**2))
 
 def spectrum(image):
     x=np.asarray(image)
@@ -18,12 +38,14 @@ def spectrum(image):
     return rfft2(x.sum(axis=2,dtype=np.float64)/ROOT3,norm='ortho',workers=1)
 
 def coordinates(image,indices):
-    return np.abs(spectrum(image)[tuple(np.asarray(indices).T)])
+    return normalized_coordinates(spectrum(image),indices)
 
 def candidate_bank(count=6600):
     """Exclude DC, Nyquist and self-conjugate columns; one member of each pair."""
     y,x=np.meshgrid(np.arange(512),np.arange(1,256),indexing='ij')
-    yy=np.minimum(y,512-y); order=np.argsort((yy**2+x**2).ravel(),kind='stable')[:count]
+    yy=np.minimum(y,512-y); radius=(yy**2+x**2).ravel()
+    eligible=np.flatnonzero(radius>REFERENCE_RADIUS**2)
+    order=eligible[np.argsort(radius[eligible],kind='stable')[:count]]
     return np.column_stack((y.ravel()[order],x.ravel()[order]))
 
 def project(z,bits,delta,down,up):
@@ -54,6 +76,7 @@ class Profile:
         self.down=np.broadcast_to(np.asarray(self.down,float),(L,)).copy()
         self.up=np.broadcast_to(np.asarray(self.up,float),(L,)).copy()
         if self.indices.shape!=(L,2) or len(np.unique(self.indices,axis=0))!=L or np.any(self.indices<0) or np.any(self.indices[:,0]>=512) or np.any(self.indices[:,1]<1) or np.any(self.indices[:,1]>=256): raise ValueError('Invalid independent Fourier bank')
+        if np.any(_REFERENCE[tuple(self.indices.T)]): raise ValueError('Carrier bank overlaps public reference')
         if not np.all(np.isfinite(self.delta+self.down+self.up)) or np.any(self.delta<=0) or np.any(self.down<=0) or np.any(self.up<=0) or np.any(self.down+self.up>self.delta+1e-12): raise ValueError('Invalid periods or margins')
     def as_dict(self):
         return dict(indices=self.indices.tolist(),delta=self.delta.tolist(),down=self.down.tolist(),up=self.up.tolist(),metadata=self.metadata)
@@ -90,8 +113,8 @@ class Proposal:
     def embed_details(self,host,watermark):
         p=self.profile; host=normalize(host); bits=(np.asarray(watermark).reshape(-1)>0).astype(np.uint8)
         if bits.size!=L: raise ValueError('4096 bits required')
-        s=spectrum(host); ix=tuple(p.indices.T); val=s[ix]; z=np.abs(val); target=self.targets(z,bits)
-        ds=np.zeros_like(s); ds[ix]=(target-z)*np.divide(val,z,out=np.ones_like(val),where=z>0)
+        s=spectrum(host); ix=tuple(p.indices.T); val=s[ix]; z=np.abs(val); a=reference_scale(s); target=self.targets(z/a,bits)
+        ds=np.zeros_like(s); ds[ix]=(a*target-z)*np.divide(val,z,out=np.ones_like(val),where=z>0)
         v=irfft2(ds,s=(512,512),norm='ortho',workers=1)
         marked,clipped=integer_realization(host,v)
         return marked,target,coordinates(marked,p.indices)-target,clipped
@@ -146,7 +169,7 @@ def calibrate(hosts,engine,seed=42,delta_values=(16.,19.,22.,26.),workflow_ids=N
             m=Proposal(Profile(pool[padded],d,d*f,d*f,{}))
             for j,x in enumerate(fit):
                 wm=balanced(seed+gi*1000+j); b=(wm.ravel()>0)[:k]; y,t,syn,_=m.embed_details(x,wm)
-                ideal=2*(t-coordinates(x,pool[padded]))**2; actual=_energy(x,y); factor=actual/max(float(ideal.sum()),1e-12)
+                sx=spectrum(x); ideal=2*reference_scale(sx)**2*(t-normalized_coordinates(sx,pool[padded]))**2; actual=_energy(x,y); factor=actual/max(float(ideal.sum()),1e-12)
                 ec[group,q]+=ideal[:k]*factor; cc[group,q]+=ideal[:k]; clean[group,q]+=(parity(t[:k]+syn[:k],d)!=b)
                 a,c=_observe(engine,y,pool[group],normal,workflows,seed+j)
                 rn[group,q]+=np.mean(parity(a,d)!=b,axis=0); ro[group,q]+=np.mean(parity(c,d)!=b,axis=0)
@@ -196,5 +219,5 @@ def calibrate(hosts,engine,seed=42,delta_values=(16.,19.,22.,26.),workflow_ids=N
         return best[1]
     main=select(50.2); p48=select(48); p50=select(50)
     variants={k:select(50.2,k).as_dict() for k in ('uniform_bank','uniform_period','uniform_margin','mean_risk','continuous_energy')}
-    main.metadata.update(matched_48=p48.as_dict(),matched_50=p50.as_dict(),ablation_profiles=variants,calibration_candidates=summaries,calibration_conditions=[c.id for c in normal+workflows],dev_fit_indices=order[nv:].tolist(),dev_validation_indices=order[:nv].tolist(),development_hosts=len(hosts),fit_hosts=len(fit),validation_hosts=len(val),parameter_grid=grid.tolist(),energy_scope='measured integer pilot cost proxy; actual full-profile holdout budget audited')
+    main.metadata.update(matched_48=p48.as_dict(),matched_50=p50.as_dict(),ablation_profiles=variants,calibration_candidates=summaries,calibration_conditions=[c.id for c in normal+workflows],dev_fit_indices=order[nv:].tolist(),dev_validation_indices=order[:nv].tolist(),development_hosts=len(hosts),fit_hosts=len(fit),validation_hosts=len(val),parameter_grid=grid.tolist(),energy_scope='reference-scaled continuous Fourier cost; measured integer pilot cost proxy; actual full-profile holdout budget audited',coordinate_chart='reference_normalized_fourier_rms',reference_radius=REFERENCE_RADIUS,reference_unit=REFERENCE_UNIT)
     return main

@@ -137,8 +137,8 @@ def _evaluate_task(task):
     if err is None:
         clean_psnr=psnr(host,marked); spectral_sse=None
         if target is not None:
-            from .proposal import coordinates
-            spectral_sse=float(2*np.sum((target-coordinates(host,method.profile.indices))**2))
+            from .proposal import spectrum, spectral_energy
+            spectral_sse=spectral_energy(spectrum(host),method.profile.indices,target)
         key_bytes=len(pickle.dumps(key)) if key is not None else 0
     truth=to_bits(wm); truth_hex=np.packbits(truth).tobytes().hex()
     rows=[]
@@ -283,6 +283,9 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=
     """Held-out negatives; parallel extraction and vectorized reference scoring."""
     from .proposal import balanced
     store=Store(out); positives=store.frame(); rows=[]; results=[]
+    if positives.empty or not {'status','method'}.issubset(positives.columns) or not (positives['status']=='complete').any():
+        store.db.close()
+        raise RuntimeError('Detection requires completed positive main benchmark cases; run normal and operational first')
     scope=store.out/'run_identity.json'
     if scope.exists():
         expected=stable([code_hash(),stable(profile_identity(profile)),seed,stable(manifest),environment()])
