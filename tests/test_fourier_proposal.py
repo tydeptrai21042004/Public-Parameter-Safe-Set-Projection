@@ -64,7 +64,7 @@ class FourierTests(unittest.TestCase):
             self.assertAlmostEqual(g,lo,places=8)
     def test_bandwise_invariance_and_budget(self):
         fit=[np.array(Image.open(ROOT/f'data/host/{n}.bmp').convert('RGB')) for n in ['airplane','house','pepper']]
-        p=Profile(_CARRIERS,17.55078125,17.55078125/4,17.55078125/4,dict(chart='bandwise',band_units=fit_units(fit),budget_optimal=True,budget_fraction=.7,target_psnr=50.2))
+        p=Profile(_CARRIERS,17.55078125,17.55078125/4,17.55078125/4,dict(chart='bandwise',band_units=fit_units(fit),objective='geometric_mean',budget_fraction=.7,target_psnr=50.2))
         m=Proposal(p); x=fit[2]; s=spectrum(x); v=s.copy(); gain=np.linspace(.2,2.,8); ix=tuple(p.indices.T)
         v[ix]*=gain[np.searchsorted(_EDGES,_radius(p.indices))]; v[tuple(_REFS.T)]*=gain[_REF_GROUP]
         np.testing.assert_allclose(abs(s[ix])/scales(s,p),abs(v[ix])/scales(v,p),rtol=1e-12,atol=1e-10)

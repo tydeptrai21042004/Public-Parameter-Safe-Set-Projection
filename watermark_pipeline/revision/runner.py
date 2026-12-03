@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib,json,sqlite3,time,pickle,os,math
 from functools import lru_cache
 from contextlib import closing
-from .fast_runtime import parallel_results, progress, deadline_reached, atomic_json, stratified_hosts
+from .fast_runtime import parallel_results, progress, deadline_reached, atomic_json, stratified_hosts, FAST_METHODS
 import numpy as np
 import pandas as pd
 from scipy.stats import kendalltau
@@ -23,7 +23,7 @@ NEW_BASELINES=['dc_dm','dc_stdm','camd_qim2024','hahn_dm2026']
 NULL_COMPATIBLE={'proposal_msscp','dm_qim','stdm_qim','dc_dm','dc_stdm','hahn_dm2026'}
 
 def profile_identity(p):
-    return {'indices':p.indices.tolist(),'delta':p.delta.tolist(),'down':p.down.tolist(),'up':p.up.tolist(),'chart':p.metadata.get('chart','global'),'band_units':p.metadata.get('band_units'),'budget_optimal':p.metadata.get('budget_optimal',False),'budget_fraction':p.metadata.get('budget_fraction'),'target_psnr':p.metadata.get('target_psnr')}
+    return {'indices':p.indices.tolist(),'delta':p.delta.tolist(),'down':p.down.tolist(),'up':p.up.tolist(),'chart':p.metadata.get('chart','global'),'band_units':p.metadata.get('band_units'),'objective':p.metadata.get('objective','fixed'),'budget_fraction':p.metadata.get('budget_fraction'),'target_psnr':p.metadata.get('target_psnr')}
 
 def stable(x): return hashlib.sha256(json.dumps(x,sort_keys=True,default=str).encode()).hexdigest()
 
@@ -137,8 +137,9 @@ def _evaluate_task(task):
         elapsed=(time.perf_counter()-start)*1000
         cert_start=time.perf_counter()
         if target is not None: syn=method.observe(marked)-target
-        return marked,key,target,syn,clipped,elapsed,energy,(time.perf_counter()-cert_start)*1000
-    try: marked,key,target,syn,clipped,embms,spectral_sse,cert_ms=embedding_cache(out,ek,embed); err=None
+        audit=method.last_audit if isinstance(method,Proposal) else {}
+        return marked,key,target,syn,clipped,elapsed,energy,(time.perf_counter()-cert_start)*1000,audit
+    try: marked,key,target,syn,clipped,embms,spectral_sse,cert_ms,audit=embedding_cache(out,ek,embed); err=None
     except Exception as e: err=f'{type(e).__name__}: {e}'
     if err is None:
         clean_psnr=psnr(host,marked)
@@ -169,9 +170,12 @@ def _evaluate_task(task):
                 centres=np.floor(target/method.profile.delta+.5)*method.profile.delta
                 from .optimization import energy_budget
                 md=method.profile.metadata
-                continuous_budget=energy_budget(md['target_psnr'])*md['budget_fraction'] if md.get('budget_optimal') else None
-                row.update(diag,certification_ms=cert_ms,continuous_budget=continuous_budget,continuous_feasible=None if continuous_budget is None else int(spectral_sse<=continuous_budget+1e-6),synthesis_clipped=clipped,clean_feasible=int(np.array_equal(method.decode_coordinates(target+syn),wm)),target_psnr=method.profile.metadata.get('target_psnr'),distortion_feasible=int(clean_psnr>=method.profile.metadata.get('target_psnr',0)),ideal_spectral_sse=spectral_sse,actual_clean_rgb_sse=float(mse(host,marked)*host.size),synthesis_coordinate_sse=float(2*np.sum(syn**2)))
-                if b>row['ber_bound']+1e-12: raise AssertionError('Theoretical bound violated')
+                continuous_budget=energy_budget(md['target_psnr'])*md['budget_fraction'] if md.get('objective','fixed')!='fixed' else None
+                row.update(diag,**audit,certification_ms=cert_ms,continuous_budget=continuous_budget,continuous_feasible=None if continuous_budget is None else int(spectral_sse<=audit['effective_continuous_budget']+1e-6),synthesis_clipped=clipped,clean_feasible=int(np.array_equal(method.decode_coordinates(target+syn),wm)),target_psnr=method.profile.metadata.get('target_psnr'),distortion_feasible=int(clean_psnr>=method.profile.metadata.get('target_psnr',0)),ideal_spectral_sse=spectral_sse,actual_clean_rgb_sse=float(mse(host,marked)*host.size),synthesis_coordinate_sse=float(2*np.sum(syn**2)))
+                if t=='clean':
+                    margin=np.minimum(target-centres+method.profile.delta/2,centres+method.profile.delta/2-target)/(method.profile.delta/2)
+                    row.update({f'vulnerable_{i:02d}':float(np.mean(margin<=i/10)) for i in range(1,11)})
+                if b>min(row['ber_bound'],row['log_ber_bound'])+1e-12: raise AssertionError('Theoretical bound violated')
         except Exception as e: row.update(status='failed',error=f'{type(e).__name__}: {e}')
         rows.append(row)
     return rows
@@ -349,5 +353,5 @@ def run_detection(root,manifest,profile,out,ids,seed=42,case_limit=None,workers=
         merged=positives.merge(dt,on=['method','track','case','payload'],how='left'); merged['outcome_satisfied']=np.where(merged.outcome=='recover',merged.recovery,np.where(merged.target_resolvable==True,(merged.bit_accuracy>merged.threshold).astype(float),np.nan)); merged[['id','method','track','case','payload','outcome','outcome_satisfied']].to_csv(store.out/'outcome_results.csv',index=False)
 
 def ablations(profile):
-    names={'global_fixed':'A01_global_fixed','band_fixed':'A02_band_fixed','global_budget':'A03_global_budget'}
+    names={'global_geometric':'A01_global_geometric','band_fixed':'A02_band_fixed','band_max_min':'A03_band_max_min'}
     return {'proposal_msscp':Proposal(profile),**{names[k]:Proposal(Profile(**v)) for k,v in profile.metadata['ablation_profiles'].items()}}

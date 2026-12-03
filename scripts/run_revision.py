@@ -10,7 +10,7 @@ from watermark_pipeline.revision.data import prepare,host_image,sha
 from watermark_pipeline.revision.proposal import calibrate,Profile,Proposal
 from watermark_pipeline.revision.workflows import Engine
 from watermark_pipeline.revision.runner import run,run_detection,ablations,BLIND,SIDE,NEW_BASELINES,stable
-from watermark_pipeline.revision.fast_runtime import worker_count,DETECTION_IDS,SENSITIVITY_IDS
+from watermark_pipeline.revision.fast_runtime import worker_count,DETECTION_IDS,SENSITIVITY_IDS,FAST_METHODS
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--track',choices=['prepare','calibrate','all','normal','operational','diagnostics','detection','ablation','hyperparameters','baseline-validation','matched','security','mathematics'],default='all'); p.add_argument('--data-dir',default='revision_data'); p.add_argument('--output',default='revision_results'); p.add_argument('--download',action='store_true'); p.add_argument('--negative-hosts',type=int,default=1000); p.add_argument('--methods',nargs='+',default=['primary']); p.add_argument('--seed',type=int,default=42); p.add_argument('--max-hosts',type=int); p.add_argument('--case-limit',type=int); p.add_argument('--dev-limit',type=int); p.add_argument('--resume',action='store_true',help='SQLite always resumes completed matching cases'); p.add_argument('--mode',choices=['fast','full','smoke','pilot'],default='full'); p.add_argument('--workers',default=None); p.add_argument('--time-budget-hours',type=float,default=11); p.add_argument('--export-zip',action='store_true'); p.add_argument('--dev-per-source',type=int,default=20); p.add_argument('--test-per-source',type=int,default=50); p.add_argument('--condition-ids',nargs='+'); p.add_argument('--sensitivity-dev-limit',type=int,default=None); args=p.parse_args()
@@ -49,7 +49,7 @@ def main():
     if args.track=='calibrate': return
     ids=[]
     for x in args.methods:
-        ids.extend(BLIND if x=='primary' else BLIND+SIDE if x=='all' else ['proposal_msscp'] if x=='proposal' else NEW_BASELINES if x=='new' else [x])
+        ids.extend(FAST_METHODS if x in ('primary','all') else ['proposal_msscp'] if x=='proposal' else NEW_BASELINES if x=='new' else [x])
     ids=list(dict.fromkeys(ids));
     if args.track in {'matched','security','mathematics'}:
         from watermark_pipeline.revision.extended import matched,security,math_validation

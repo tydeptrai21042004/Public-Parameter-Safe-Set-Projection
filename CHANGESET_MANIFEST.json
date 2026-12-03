@@ -1,24 +1,12 @@
 {
-  "base_commit": "f3d8760d8fa6f0ce652e01e8b3b2d2c79c460ca6",
-  "changed_or_added": [
-    "README.md",
-    "RELEASE_VALIDATION.md",
-    "apply_v29_migration.py",
-    "pyproject.toml",
-    "scripts/run_fast_revision.py",
-    "scripts/run_revision.py",
-    "tests/test_fourier_proposal.py",
-    "watermark_pipeline/baselines/methods/hess_nha2023.py",
-    "watermark_pipeline/revision/baseline_validation.py",
-    "watermark_pipeline/revision/extended.py",
-    "watermark_pipeline/revision/optimization.py",
-    "watermark_pipeline/revision/proposal.py",
-    "watermark_pipeline/revision/runner.py"
-  ],
-  "delete_using_migration": [
+  "base_archive": "Public-Parameter-Safe-Set-Projection-main (1)(1).zip",
+  "base_sha256": "8c3a606089c8589a981280bebda90a446f3d5e596135f9dcc6cb2ab38f95d51c",
+  "version": "30.0.0",
+  "removed": [
     "REVISION_CHANGELOG.md",
     "V27_PATCH_NOTES.md",
     "V28_REFERENCE_NORMALIZATION.md",
+    "apply_v29_migration.py",
     "scripts/run_multimedia_validation.py",
     "scripts/run_proposal_ablation.py",
     "scripts/run_proposal_multihost_validation.py",
@@ -26,6 +14,7 @@
     "scripts/run_unified_resumable.py",
     "scripts/sweep_proposal_safe_set.py",
     "tests/test_v27.py",
+    "validation/bbsp_pilot.csv",
     "watermark_pipeline/adapters/__init__.py",
     "watermark_pipeline/adapters/audio.py",
     "watermark_pipeline/adapters/base.py",
@@ -63,5 +52,25 @@
     "watermark_pipeline/realworld/types.py",
     "watermark_pipeline/registry.py",
     "watermark_pipeline/runner.py"
+  ],
+  "changed": [
+    "CHANGESET_MANIFEST.json",
+    "README.md",
+    "RELEASE_VALIDATION.md",
+    "apply_gosp_changes.py",
+    "pyproject.toml",
+    "scripts/report_revision.py",
+    "scripts/run_fast_revision.py",
+    "scripts/run_revision.py",
+    "tests/test_fourier_proposal.py",
+    "tests/test_gosp.py",
+    "tests/test_release_dependencies.py",
+    "validation/gosp_pilot.csv",
+    "watermark_pipeline/__init__.py",
+    "watermark_pipeline/revision/compact.py",
+    "watermark_pipeline/revision/extended.py",
+    "watermark_pipeline/revision/optimization.py",
+    "watermark_pipeline/revision/proposal.py",
+    "watermark_pipeline/revision/runner.py"
   ]
 }

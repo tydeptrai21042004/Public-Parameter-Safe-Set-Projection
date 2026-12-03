@@ -1,19 +1,23 @@
-# V29 change-set validation
+# V30 GOSP change-set validation
 
-Base: f3d8760d8fa6f0ce652e01e8b3b2d2c79c460ca6. The two supplied V28 archives were byte-identical (SHA-256 a282bd9beaa15f43f347d9079ef2735a29d87f540e726ab537bed6f02078eb09).
+Base: the supplied `Public-Parameter-Safe-Set-Projection-main (1)(1).zip`. The change-set is an overlay, not a standalone repository. Copy changed files into the existing repository root and run `python apply_gosp_changes.py` before committing. Use a new output directory. No image assets or baseline algorithm files have been changed.
 
-## Measured tests
+## Locally executed checks
 
-- Python compilation passed for retained source, scripts and tests.
-- All 7 Fourier/mathematical tests passed, including 1000 randomized analytical versus bisection comparisons, exhaustive per-pixel integer tests, exact fused/reference output equality, bandwise gain invariance and clean extraction.
-- Reduced integration: calibration on 3 bundled development images, 2 candidate periods, one normal and one operational condition; profile roundtrip; 4/4 normal cases, 16/16 ablation cases, and math audit passed with zero observed BER-bound violations.
-- All 6 added-baseline tests and 5 dataset-download regression tests passed in the full-suite attempt. The full-suite attempt did not finish during the parallel/resume test; serial and parallel case execution completed in that test, but subsequent resume/detection was not confirmed. Do not claim full regression pass.
-- Frozen earlier pilot profile: three fit images (airplane, house, pepper); five separate bundled evaluation images (athens, butfly, manhatan, milkdrop, safari), balanced 4096-bit payload, 60 normal attacks and 24 operational conditions. Integrated V29 exactly reproduces the earlier BBSP aggregate BER and PSNR. Mean PSNR 50.637590 dB; min 50.370292 dB; clean BER 0; normal BER 0.281575; journey BER 0.269312; normal NC 0.719670; journey NC 0.732303. Local warmed mean embed 14.54 ms, extract 6.29 ms. These are development diagnostics, not independent full benchmark results. The released calibration refits on the manifest development images, rather than hard-coding the bundled fit units.
+- Python compileall: passed.
+- GOSP tests: 5/5 passed, including boundary conditions, positive-floor infeasibility, exact continuous projection energy and parity, CDF integral and deterministic bound, registry and cache identity, KKT and independent SLSQP comparison (39/40 converged; objective agreement within the test tolerance on those 39).
+- Existing Fourier tests: 7/7 passed, including bandwise gain invariance, integer lifting, clean roundtrip and max-min frontier ablation.
+- Release-dependency tests: 2/2 passed.
+- Applied the final overlay to a fresh extraction of the exact base archive: all 18 changes present and all 49 obsolete files removed. A one-host, two-payload runner smoke test completed both cases and exported the new budget and vulnerability diagnostics.
+- A full local regression invocation exceeded the execution limit during the existing baseline-runner test; no full-suite pass is claimed.
 
-## Limitations
+## New paired pilot
 
-The continuous margin optimization does not prove a hard RGB distortion constraint. Infeasible cases are audited; no silent exclusions. The matched baseline track now includes a finite compensation grid and attack-risk selection within the development PSNR tolerance. No original-paper reproduction is certified. The main benchmark configurations remain unchanged. No claim of superiority over every baseline, or novelty priority, is made.
+The CSV `validation/gosp_pilot.csv` records 160 actual attack evaluations: four bundled images (airplane, baboon, house, pepper), 20 conditions (`normal60()[::3]`), one balanced 4096-bit watermark per host, seeds 42–45, same frozen band units and carriers from the supplied V29 experimental profile, period 18, PSNR target 50.2 dB, initial continuous budget 0.7B. This is a local diagnostic on previously examined bundled images, not independent held-out evidence. Both objectives used the revised common integer budget audit. The comparison isolates geometric-mean versus max-min at the same period and continuous energy. No operational workflows or external baselines were rerun for this pilot.
 
-## Migration
+| Objective | Clean PSNR | BER | NC | Integrated vulnerability | Clean BER |
+|---|---:|---:|---:|---:|---:|
+| Max-min ablation | 50.369941 | 0.210214 | 0.790460 | 0.956187 | 0 |
+| GOSP | 50.369075 | 0.198056 | 0.802559 | 0.806658 | 0 |
 
-Overlay this change-set at the repository root, then run `python apply_v29_migration.py` to remove explicitly enumerated obsolete files. Do not delete `.git`, datasets or result archives. Commit the additions, modifications and deletions together. Start a new result directory. Retain the V28 commit and outputs for controlled historical comparisons outside the active source tree.
+All eight embeddings met the RGB budget. Both measured bounds covered all 160 attack evaluations. Timing in the pilot CSV includes first-call warmup and is not suitable for speedup claims. The complete Kaggle benchmark, all eight baseline comparisons at the new operating point, full dataset calibration, geometric robustness, and absolute literature novelty remain unverified. The integrated vulnerability theorem is a certificate optimality result, not global integer or actual BER optimality.

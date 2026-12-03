@@ -1,4 +1,4 @@
-"""Bandwise budget-optimal safe-set projection (BBSP)."""
+"""Geometric-Mean Optimal Safe-Set Projection (GOSP)."""
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -6,7 +6,7 @@ import numpy as np
 from scipy.fft import rfft2, irfft2
 from .attacks import normalize, normal60, apply_normal
 from .workflows import operational24
-from .optimization import energy_budget, optimal_margin
+from .optimization import energy_budget, optimal_margin, optimal_log_margins, integrated_vulnerability
 from numba import njit
 from .fast_runtime import deadline_reached
 
@@ -113,7 +113,9 @@ class Profile:
             units=np.asarray(self.metadata.get('band_units',[]),float)
             if units.shape!=(8,) or not np.all(np.isfinite(units)) or np.any(units<=0): raise ValueError('Invalid public band units')
             if np.any(_BAND_MASK[tuple(self.indices.T)]): raise ValueError('Carrier bank overlaps band reference')
-        if self.metadata.get('budget_optimal',False):
+        if 'budget_optimal' in self.metadata: raise ValueError('Legacy profile; recalibrate using a fresh output directory')
+        if self.metadata.get('objective','fixed') not in {'fixed','max_min','geometric_mean'}: raise ValueError('Unknown margin objective')
+        if self.metadata.get('objective','fixed')!='fixed':
             if not np.all(self.delta==self.delta[0]): raise ValueError('Budget solver requires common period')
             if not 0<float(self.metadata.get('budget_fraction',0))<=1 or not np.isfinite(float(self.metadata.get('target_psnr',np.nan))): raise ValueError('Invalid budget parameters')
         if not np.all(np.isfinite(self.delta+self.down+self.up)) or np.any(self.delta<=0) or np.any(self.down<=0) or np.any(self.up<=0) or np.any(self.down+self.up>self.delta+1e-12): raise ValueError('Invalid periods or margins')
@@ -126,7 +128,7 @@ class Profile:
 
 def uniform_profile(delta=22.,fraction=.25):
     """Uniform configuration of the same method, used for tests and ablations only."""
-    return Profile(candidate_bank(L),delta,delta*fraction,delta*fraction,{})
+    return Profile(candidate_bank(L),delta,delta*fraction,delta*fraction,{"objective":"fixed"})
 
 def _integer_realization_reference(host,v):
     """Exact min-SSE integer RGB increments for each nearest attainable sum.
@@ -160,32 +162,51 @@ def integer_realization(host,v):
    if rem>0 and d2<c2:d2+=1
    out[i,j,0]=int(host[i,j,0])+sign*d0;out[i,j,1]=int(host[i,j,1])+sign*d1;out[i,j,2]=int(host[i,j,2])+sign*d2
  return out,clipped
+class InfeasibleEmbedding(ValueError):
+    """Embedding could not satisfy the declared budget."""
+
 class Proposal:
     name='Proposal method'; method_id='proposal_msscp'; is_blind=True
     def __init__(self,profile): self.profile=profile
-    def targets(self,z,bits,a=None):
-        p=self.profile
-        if p.metadata.get('budget_optimal',False):
-            if a is None: raise ValueError('Physical scale required for budget projection')
-            d=float(p.delta[0]); b=np.asarray(bits,int)
-            k=b+2*np.maximum(0,np.floor((z/d-b)/2+.5).astype(np.int64))
-            t=d/2-np.abs(z-k*d)
-            budget=energy_budget(p.metadata['target_psnr'])*p.metadata['budget_fraction']
-            # Explicitly return the smallest positive guard if even clean parity
-            # cannot fit the continuous budget. RGB and continuous violations
-            # are recorded, not excluded from attack comparisons.
-            gamma,_=optimal_margin(t,2*a*a,budget,d/2)
-            return project(z,b,d,gamma,gamma)
-        return project(z,bits,p.delta,p.down,p.up)
+    def targets(self,z,bits,a=None,budget=None):
+        p=self.profile; objective=p.metadata.get('objective','fixed')
+        if objective=='fixed': return project(z,bits,p.delta,p.down,p.up)
+        if a is None: raise ValueError('Physical scale required for budget projection')
+        d=float(p.delta[0]); b=np.asarray(bits,int)
+        k=b+2*np.maximum(0,np.floor((z/d-b)/2+.5).astype(np.int64))
+        t=d/2-np.abs(z-k*d)
+        if budget is None: budget=energy_budget(p.metadata['target_psnr'])*p.metadata['budget_fraction']
+        if objective=='geometric_mean':
+            guard,feasible=optimal_log_margins(t,2*a*a,budget,d/2)
+        else: # Max-min is an internal ablation, not a registered proposal.
+            guard,feasible=optimal_margin(t,2*a*a,budget,d/2)
+        if not feasible: raise InfeasibleEmbedding('Positive-margin continuous budget infeasible')
+        return project(z,b,d,guard,guard)
     def _embed(self,host,watermark):
         p=self.profile; host=normalize(host); bits=(np.asarray(watermark).reshape(-1)>0).astype(np.uint8)
         if bits.size!=L: raise ValueError('4096 bits required')
-        s=spectrum(host); ix=tuple(p.indices.T); val=s[ix]; mag=np.abs(val); a=scales(s,p); z=mag/a; target=self.targets(z,bits,a)
-        ds=np.zeros_like(s); ds[ix]=(a*target-mag)*np.divide(val,mag,out=np.ones_like(val),where=mag>0)
-        v=irfft2(ds,s=(512,512),norm='ortho',workers=1)
-        marked,clipped=integer_realization(host,v)
-        energy=float(np.dot(2*a*a,(target-z)**2))
-        return marked,target,clipped,energy
+        s=spectrum(host); ix=tuple(p.indices.T); val=s[ix]; mag=np.abs(val); a=scales(s,p); z=mag/a
+        objective=p.metadata.get('objective','fixed')
+        adaptive=objective!='fixed'
+        hard=energy_budget(p.metadata['target_psnr']) if adaptive else None
+        reserve=float(p.metadata['budget_fraction']) if adaptive else 1.
+        # Same deterministic retry policy for both adaptive objectives. Fixed
+        # ablation remains deliberately unconstrained and is audited separately.
+        fractions=[reserve]+[r for r in (.65,.60,.55,.50,.45,.40,.35,.30,.25,.20,.15,.10,.05) if r<reserve] if adaptive else [None]
+        phase=np.divide(val,mag,out=np.ones_like(val),where=mag>0)
+        for attempt,fraction in enumerate(fractions):
+            budget=hard*fraction if adaptive else None
+            target=self.targets(z,bits,a,budget)
+            if not np.array_equal(parity(target,p.delta),bits): raise ArithmeticError('Projected parity mismatch')
+            energy=float(np.dot(2*a*a,(target-z)**2))
+            if adaptive and energy>budget+1e-6: raise ArithmeticError('Continuous allocation exceeds budget')
+            ds=np.zeros_like(s); ds[ix]=(a*target-mag)*phase
+            v=irfft2(ds,s=(512,512),norm='ortho',workers=1)
+            marked,clipped=integer_realization(host,v)
+            if not adaptive or float(np.sum((marked.astype(np.int32)-host)**2,dtype=np.int64))<=hard:
+                self.last_audit={"effective_continuous_budget":budget,"effective_budget_fraction":fraction,"reserve_retries":attempt}
+                return marked,target,clipped,energy
+        raise InfeasibleEmbedding('No tested continuous reserve meets hard RGB budget')
     def embed_details(self,host,watermark):
         marked,target,clipped,_=self._embed(host,watermark)
         return marked,target,self.observe(marked)-target,clipped
@@ -201,7 +222,12 @@ class Proposal:
         # Actual per-embedding minimum margin, not the placeholder profile guard.
         guard=float(np.min(np.minimum(left,right)))
         conservative=float(np.mean(abs(total)>=guard))
-        return dict(ber_bound=bound,uniform_ber_bound=conservative,realized_min_margin=guard,synthesis_abs_mean=float(np.mean(abs(syn))),journey_abs_mean=float(np.mean(abs(total-syn))),guard_violation=conservative)
+        margins=np.minimum(left,right); cap=p.delta/2
+        vulnerability=integrated_vulnerability(margins/cap,1.)
+        # Union bound at a fixed normalized radius 1/2; actual perturbation
+        # includes integer synthesis and reference-scale changes.
+        log_bound=min(1.,float(np.mean(abs(total)/cap>=.5))+vulnerability/np.log(2.))
+        return dict(ber_bound=bound,uniform_ber_bound=conservative,log_ber_bound=log_bound,integrated_vulnerability=vulnerability,geometric_mean_margin=float(np.exp(np.mean(np.log(margins)))),realized_min_margin=guard,synthesis_abs_mean=float(np.mean(abs(syn))),journey_abs_mean=float(np.mean(abs(total-syn))),guard_violation=conservative)
     def diagnostic(self,observed,target,syn,bits): return self.diagnostic_coordinates(self.observe(observed),target,syn)
     def extract_diagnostic(self,observed,target,syn):
         z=self.observe(observed); return self.decode_coordinates(z),self.diagnostic_coordinates(z,target,syn)
@@ -216,7 +242,7 @@ def _calibration_conditions(workflow_ids=None):
     if not workflows: raise ValueError('No calibration workflows')
     return normal,workflows
 
-def calibrate(hosts,engine,seed=42,delta_values=(14.,16.,17.55078125,19.),workflow_ids=None):
+def calibrate(hosts,engine,seed=42,delta_values=(14.,16.,18.,20.),workflow_ids=None):
     """Freeze band units on development fit hosts; select period on disjoint
     development validation hosts. No test image participates in calibration.
     The continuous reserve is the tested pilot value, not an RGB theorem.
@@ -226,30 +252,43 @@ def calibrate(hosts,engine,seed=42,delta_values=(14.,16.,17.55078125,19.),workfl
     fit=[hosts[i] for i in order[nv:]]; val=[hosts[i] for i in order[:nv]]
     units=fit_units(fit); normal,workflows=_calibration_conditions(workflow_ids)
     summaries=[]
-    def make(d,db,chart='bandwise',optimal=True):
-        return Profile(_CARRIERS,d,d/4,d/4,dict(chart=chart,band_units=units,budget_optimal=optimal,budget_fraction=.7,target_psnr=db,coordinate_chart='bandwise_budget_optimal_safe_set'))
+    def make(d,db,chart='bandwise',objective='geometric_mean'):
+        return Profile(_CARRIERS,d,d/4,d/4,dict(chart=chart,band_units=units,objective=objective,budget_fraction=.7,target_psnr=db,coordinate_chart='geometric_mean_optimal_safe_set'))
     def evaluate(p):
-        m=Proposal(p); records=[]; budget=energy_budget(p.metadata['target_psnr'])
+        m=Proposal(p); records=[]; failures=0; budget=energy_budget(p.metadata['target_psnr'])
         for j,x in enumerate(val):
             if deadline_reached(): raise TimeoutError('Calibration deadline')
-            wm=balanced(seed+10000+j); bits=wm.ravel()>0; y,t,clip,e=m._embed(x,wm)
+            wm=balanced(seed+10000+j)
+            try: y,t,clip,e=m._embed(x,wm)
+            except InfeasibleEmbedding:
+                failures+=1; continue
             sse=float(np.sum((x.astype(float)-y)**2)); clean=float(np.mean(m.extract(y)!=wm))
             n=float(np.mean([np.mean(m.extract(apply_normal(y,c,seed+j))!=wm) for c in normal])); o=float(np.mean([np.mean(m.extract(engine.apply(y,c)[0])!=wm) for c in workflows]))
             records.append((sse,clean,n,o,clip,e))
-        a=np.array(records); ps=10*np.log10(255**2*val[0].size/np.maximum(a[:,0],1e-12))
-        return dict(psnr=float(ps.mean()),min_psnr=float(ps.min()),mean_integer_sse=float(a[:,0].mean()),clean_ber=float(a[:,1].mean()),exact_clean_fraction=float(np.mean(a[:,1]==0)),normal_ber=float(a[:,2].mean()),operational_ber=float(a[:,3].mean()),balanced_ber=float(a[:,2:4].mean()),clipping_mean=float(a[:,4].mean()),distortion_feasible_fraction=float(np.mean(a[:,0]<=budget)),continuous_feasible_fraction=float(np.mean(a[:,5]<=budget*p.metadata['budget_fraction']+1e-6)))
+        a=np.asarray(records,float).reshape(-1,6); n=len(val)
+        ps=10*np.log10(255**2*val[0].size/np.maximum(a[:,0],1e-12))
+        def mean(v): return float(np.mean(v)) if len(v) else None
+        # Distortion and measured BER are conditional on successful embedding;
+        # infeasibility is separately reported and ranks before robustness.
+        return dict(psnr=mean(ps),min_psnr=float(ps.min()) if len(ps) else None,
+            mean_integer_sse=mean(a[:,0]),clean_ber=mean(a[:,1]),
+            exact_clean_fraction=float(np.sum(a[:,1]==0)/n),normal_ber=mean(a[:,2]),
+            operational_ber=mean(a[:,3]),balanced_ber=mean(a[:,2:4]),
+            clipping_mean=mean(a[:,4]),embedding_failures=failures,attempted_embeddings=n,
+            distortion_feasible_fraction=float(np.sum(a[:,0]<=budget)/n),
+            continuous_feasible_fraction=None if p.metadata['objective']=='fixed' else float(np.sum(a[:,5]<=budget*p.metadata['budget_fraction']+1e-6)/n))
     def select(db):
         candidates=[]
         for d in delta_values:
             p=make(d,db); v=evaluate(p); p.metadata['validation']=v
             summaries.append(dict(target_psnr=db,period=float(d),validation=v))
-            score=(v['clean_ber']>0,1-v['distortion_feasible_fraction'],1-v['continuous_feasible_fraction'],v['clean_ber'],v['balanced_ber'],-v['psnr'])
+            score=(v['embedding_failures'],1-v['distortion_feasible_fraction'],1-v['continuous_feasible_fraction'],1-v['exact_clean_fraction'],v['clean_ber'] if v['clean_ber'] is not None else 1.,v['balanced_ber'] if v['balanced_ber'] is not None else 1.,-v['psnr'] if v['psnr'] is not None else float('inf'))
             candidates.append((score,p))
         return min(candidates,key=lambda x:x[0])[1]
     main=select(50.2); p48=select(48); p50=select(50)
     d=float(main.delta[0]); variants={}
     # Same carriers, period, and public units: isolate the two mathematical changes.
-    for name,chart,optimal in [('global_fixed','global',False),('band_fixed','bandwise',False),('global_budget','global',True)]:
-        p=make(d,50.2,chart,optimal); p.metadata['validation']=evaluate(p); variants[name]=p.as_dict()
+    for name,chart,objective in [('global_geometric','global','geometric_mean'),('band_fixed','bandwise','fixed'),('band_max_min','bandwise','max_min')]:
+        p=make(d,50.2,chart,objective); p.metadata['validation']=evaluate(p); variants[name]=p.as_dict()
     main.metadata.update(matched_48=p48.as_dict(),matched_50=p50.as_dict(),ablation_profiles=variants,calibration_candidates=summaries,calibration_conditions=[c.id for c in normal+workflows],dev_fit_indices=order[nv:].tolist(),dev_validation_indices=order[:nv].tolist(),development_hosts=len(hosts),fit_hosts=len(fit),validation_hosts=len(val),parameter_grid=list(delta_values),energy_scope='exact weighted continuous frontier; actual RGB feasibility audited separately')
     return main

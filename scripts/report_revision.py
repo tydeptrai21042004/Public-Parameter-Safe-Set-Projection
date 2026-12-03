@@ -23,6 +23,18 @@ def main():
         ax.set(xlabel='Clean PSNR (dB)',ylabel='Mean BER'); f.tight_layout(); f.savefig(fig/f'{track}_pareto.pdf'); plt.close(f)
     if 'ber_bound' in df:
         g=df.dropna(subset=['ber_bound']); f,ax=plt.subplots(); ax.scatter(g.ber_bound,g.ber,s=5,alpha=.3); ax.plot([0,1],[0,1],'--'); ax.set(xlabel='Sufficient BER upper bound',ylabel='Observed BER'); f.tight_layout(); f.savefig(fig/'bound.pdf'); plt.close(f)
+    # Compare actual continuous margin CDFs on identical clean ablation cases.
+    ablation=root/'ablation'/'all_cases.csv'
+    if ablation.exists():
+        a=pd.read_csv(ablation); cols=[f'vulnerable_{i:02d}' for i in range(1,11)]
+        if set(cols).issubset(a.columns):
+            a=a[(a.status=='complete')&(a.track=='clean')].dropna(subset=cols)
+            if not a.empty:
+                curves=a.groupby('method')[cols].mean()
+                curves.to_csv(root/'margin_vulnerability.csv')
+                f,ax=plt.subplots()
+                for mid,r in curves.iterrows(): ax.step(np.r_[0,np.arange(1,11)/10],np.r_[0,r.to_numpy(float)],where='post',label=mid)
+                ax.set(xlabel='Normalized perturbation radius',ylabel='Certified vulnerable fraction',ylim=(0,1)); ax.legend(fontsize=8); f.tight_layout(); f.savefig(fig/'margin_vulnerability.pdf'); plt.close(f)
     tests=[]
     for (access,track),g in df.groupby(['access','track']):
         mat=g.pivot_table(index=['host','payload','case'],columns='method',values='ber')

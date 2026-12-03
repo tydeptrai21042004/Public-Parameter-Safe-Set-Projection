@@ -1,4 +1,4 @@
-"""Regression tests for clean V28 migration and stage prerequisites."""
+"""Regression tests for GOSP release and stage prerequisites."""
 import tempfile
 import unittest
 from pathlib import Path

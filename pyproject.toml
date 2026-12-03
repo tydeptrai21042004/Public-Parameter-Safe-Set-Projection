@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "msscp-journey-watermark"
-version = "29.0.0"
-description = "Journey-conditioned orthogonal Fourier safe-set projection and image benchmarking"
+version = "30.0.0"
+description = "Geometric-mean optimal Fourier safe-set projection and image benchmarking"
 requires-python = ">=3.10"
 dependencies = [
   "numpy>=2.0",
